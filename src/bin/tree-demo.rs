@@ -1,3 +1,5 @@
+#[path = "tree-demo/babybear.rs"]
+mod babybear;
 #[path = "tree-demo/leanvm.rs"]
 mod leanvm;
 #[path = "tree-demo/progress.rs"]
@@ -65,10 +67,13 @@ static ALLOCATOR: MiMalloc = MiMalloc;
 enum Backend {
     Leanvm,
     LeanvmMasked,
+    /// Experimental hiding BabyBear record proofs wrapped in non-hiding binary LeanVM.
+    LeanvmBabybear,
     Masked,
 }
 
 #[derive(Parser)]
+#[command(group(clap::ArgGroup::new("client_source").args(["from_children", "from_client", "from_wrapped_client"])))]
 #[command(
     name = "cargo prove",
     bin_name = "cargo prove",
@@ -79,7 +84,13 @@ struct Args {
     /// Prover backend. The default synthetic demo uses non-hiding LeanVM recursion.
     #[arg(long, value_enum)]
     backend: Option<Backend>,
-    /// Number of child proofs (powers of two through 64, at least 2 for LeanVM or 4 for masked).
+    /// LeanVM per-round target for the BabyBear record backend (default 128).
+    #[arg(long, value_enum)]
+    leanvm_round_bits: Option<babybear::RoundTarget>,
+    /// Produce the smaller Keccak-transcript terminal proof at the final LeanVM merge.
+    #[arg(long, conflicts_with_all = ["prepare_children", "setup_only"])]
+    compact_root: bool,
+    /// Number of client proofs. LeanVM accepts 1..=64. The custom tree accepts powers of two in 4..=64.
     #[arg(short = 'n', long, default_value_t = MAX_CHILDREN)]
     batch_size: usize,
     /// Total prover threads. LeanVM uses up to 5 by default; masked uses available CPUs.
@@ -118,9 +129,21 @@ struct Args {
     /// Generate and verify child proofs in a fresh directory for later replay.
     #[arg(long, conflicts_with_all = ["from_children", "verify", "setup_only", "out", "keep"])]
     prepare_children: Option<PathBuf>,
+    /// Prove a single private BabyBear record witness locally. Use '-' to read JSON from stdin.
+    #[arg(long, requires = "prepare_children")]
+    witness_file: Option<PathBuf>,
     /// Aggregate a prepared directory of child proofs without proving any children.
     #[arg(long, conflicts_with_all = ["verify", "setup_only"])]
     from_children: Option<PathBuf>,
+    /// Append one client's public BabyBear proof directory, in settlement order. Repeat per client.
+    #[arg(long, conflicts_with_all = ["verify", "setup_only", "prepare_children"])]
+    from_client: Vec<PathBuf>,
+    /// Append one complete regular LeanVM-wrapped BabyBear client in settlement order.
+    #[arg(long, conflicts_with_all = ["verify", "setup_only", "prepare_children"])]
+    from_wrapped_client: Vec<PathBuf>,
+    /// Keep verified BabyBear wrapping nodes here to resume an interrupted aggregation.
+    #[arg(long, requires = "client_source")]
+    checkpoint_dir: Option<PathBuf>,
     /// Use the masked leaf circuit with 64-bit packed path and padding checks.
     #[arg(long, conflicts_with = "verify")]
     packed_lanes: bool,
@@ -198,6 +221,7 @@ fn main() -> Result<()> {
         || args.packed_lanes
         || args.from_children.is_some()
         || args.prepare_children.is_some();
+    let individual_count = args.from_client.len() + args.from_wrapped_client.len();
     let backend = match args.backend {
         Some(backend) => backend,
         None if args.verify => {
@@ -208,22 +232,69 @@ fn main() -> Result<()> {
                     .unwrap_or_else(|| dir.join("trusted.json"))
                     .as_path(),
             )?;
-            if trust["protocol"] == leanvm::MASKED_PROTOCOL {
+            if trust["protocol"].as_str() == Some(babybear::PROTOCOL) {
+                Backend::LeanvmBabybear
+            } else if matches!(
+                trust["protocol"].as_str(),
+                Some(leanvm::MASKED_PROTOCOL | leanvm::MASKED_VARIABLE_PROTOCOL)
+            ) {
                 Backend::LeanvmMasked
-            } else if trust["protocol"] == leanvm::PROTOCOL {
+            } else if matches!(
+                trust["protocol"].as_str(),
+                Some(leanvm::PROTOCOL | leanvm::VARIABLE_PROTOCOL)
+            ) {
                 Backend::Leanvm
             } else {
                 Backend::Masked
             }
         }
+        None if args.witness_file.is_some()
+            || individual_count != 0
+            || args.leanvm_round_bits.is_some() =>
+        {
+            Backend::LeanvmBabybear
+        }
         None if masked_inputs || args.setup_only => Backend::Masked,
         None => Backend::Leanvm,
     };
-    let vm = matches!(backend, Backend::Leanvm | Backend::LeanvmMasked);
+    let vm = matches!(
+        backend,
+        Backend::Leanvm | Backend::LeanvmMasked | Backend::LeanvmBabybear
+    );
     let private_vm = backend == Backend::LeanvmMasked;
+    ensure!(
+        args.leanvm_round_bits.is_none() || backend == Backend::LeanvmBabybear,
+        "--leanvm-round-bits requires the BabyBear record backend"
+    );
+    ensure!(
+        backend == Backend::LeanvmBabybear
+            || (args.witness_file.is_none() && individual_count == 0),
+        "individual record inputs require --backend leanvm-babybear"
+    );
+    if matches.value_source("batch_size") == Some(ValueSource::DefaultValue) {
+        if args.witness_file.is_some() {
+            args.batch_size = 1;
+        } else if individual_count != 0 {
+            args.batch_size = individual_count;
+        }
+    }
+    ensure!(
+        individual_count == 0 || individual_count == args.batch_size,
+        "--batch-size differs from the number of client directories"
+    );
+    ensure!(
+        args.checkpoint_dir.is_none() || backend == Backend::LeanvmBabybear,
+        "--checkpoint-dir requires --backend leanvm-babybear"
+    );
+    ensure!(
+        !args.compact_root || (vm && (args.verify || args.batch_size >= 2)),
+        "the compact profile requires a LeanVM merge of at least two proofs"
+    );
     if vm {
         ensure!(
-            if private_vm {
+            if backend == Backend::LeanvmBabybear {
+                !args.packed_lanes && !args.preimage
+            } else if private_vm {
                 !args.packed_lanes
             } else {
                 !masked_inputs
@@ -244,6 +315,9 @@ fn main() -> Result<()> {
     ThreadPoolBuilder::new()
         .num_threads(args.threads)
         .build_global()?;
+    if backend == Backend::LeanvmBabybear {
+        return babybear::run(&args);
+    }
     if vm && args.verify {
         return leanvm::verify_saved(&args, private_vm);
     } else if args.verify {
@@ -254,11 +328,16 @@ fn main() -> Result<()> {
             ProcessMonitor::start(|_| {}),
         );
     }
-    let minimum = if vm { 2 } else { 4 };
     ensure!(
-        args.batch_size.is_power_of_two() && (minimum..=MAX_CHILDREN).contains(&args.batch_size),
-        "tree batch size must be a power of two in {minimum}..={MAX_CHILDREN}"
+        (1..=MAX_CHILDREN).contains(&args.batch_size),
+        "tree batch size must be in 1..={MAX_CHILDREN}"
     );
+    if !vm && args.prepare_children.is_none() {
+        ensure!(
+            args.batch_size >= 4 && args.batch_size.is_power_of_two(),
+            "custom proof tree requires a power-of-two count in 4..={MAX_CHILDREN}"
+        );
+    }
     if let Some(path) = &args.prepare_children {
         return prepare_children(&args, path);
     }
@@ -292,9 +371,11 @@ fn main() -> Result<()> {
     eprintln!("Preparing circuits…");
     let environment = environment();
     print_machine(&environment, args.threads);
-    let progress = Arc::new(TreeProgress::new(args.batch_size));
+    let progress = Arc::new(TreeProgress::new(args.batch_size, false));
     let display = Arc::clone(&progress);
-    let monitor = ProcessMonitor::start(move |peaks| display.update_peaks(peaks));
+    let monitor = ProcessMonitor::start(move |peaks| {
+        display.update_peaks(peaks.status_line());
+    });
     let start = Instant::now();
     let parameters = Parameters::default();
     let child = args
@@ -602,7 +683,7 @@ fn main() -> Result<()> {
     report["merge_times_ms"] = json!(statistics(merge_times));
     write_json(&out.join("report.json"), &report)?;
     finish_run(scratch, destination)?;
-    progress.finish(peaks);
+    progress.finish(peaks.status_line());
     let merge_timings = merge_level_wall_ms
         .iter()
         .map(|time| format!("{:.2} s", time / 1000.0))
@@ -704,7 +785,16 @@ fn prepare_children(args: &Args, destination: &Path) -> Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let scratch = scratch_directory(parent)?;
-    let out = scratch.path();
+    let report = prove_children_into(args, scratch.path())?;
+    finish_run(scratch, Some(destination))?;
+    println!(
+        "{}",
+        json!({"children": args.batch_size, "out": destination, "wall_ms": report["wall_ms"]})
+    );
+    Ok(())
+}
+
+fn prove_children_into(args: &Args, out: &Path) -> Result<Value> {
     let limits = args.proof_limits();
     let monitor = ProcessMonitor::start(|_| {});
     let t = Instant::now();
@@ -750,14 +840,7 @@ fn prepare_children(args: &Args, destination: &Path) -> Result<()> {
     peaks.record(&mut report);
     write_json(&out.join("statement.json"), &statement)?;
     write_json(&out.join("report.json"), &report)?;
-    finish_run(scratch, Some(destination))?;
-    if args.prepare_children.is_some() {
-        println!(
-            "{}",
-            json!({"children": args.batch_size, "out": destination, "wall_ms": report["wall_ms"]})
-        );
-    }
-    Ok(())
+    Ok(report)
 }
 
 fn finish_run(scratch: tempfile::TempDir, destination: Option<&Path>) -> Result<()> {
@@ -824,6 +907,10 @@ fn check_authorities(
 fn parse_expected_statement(value: &str) -> Result<TreeStatement> {
     let mut bytes = [0; STATEMENT_BYTES];
     hex::decode_to_slice(value.strip_prefix("0x").unwrap_or(value), &mut bytes)?;
+    ensure!(
+        (1..=MAX_CHILDREN).contains(&usize::from(bytes[32])),
+        "a public IMT statement requires 1..={MAX_CHILDREN} client records"
+    );
     Ok(TreeStatement {
         digest: bytes[..32].try_into()?,
         count: bytes[32],
@@ -917,6 +1004,36 @@ mod tests {
     use super::{Args, Limits, Parser};
 
     #[test]
+    fn wrapped_clients_are_repeatable_and_require_one_input_format() {
+        let parsed = Args::try_parse_from([
+            "prove",
+            "--from-wrapped-client",
+            "alice",
+            "--from-wrapped-client",
+            "bob",
+            "--checkpoint-dir",
+            "nodes",
+        ])
+        .unwrap();
+        assert_eq!(
+            parsed.from_wrapped_client,
+            [
+                std::path::PathBuf::from("alice"),
+                std::path::PathBuf::from("bob")
+            ]
+        );
+        for other in ["--from-client", "--from-children", "--prepare-children"] {
+            assert!(
+                Args::try_parse_from(["prove", "--from-wrapped-client", "alice", other, "bob"])
+                    .is_err()
+            );
+        }
+        assert!(
+            Args::try_parse_from(["prove", "--from-wrapped-client", "alice", "--verify"]).is_err()
+        );
+    }
+
+    #[test]
     fn compact_statement_requires_trusted_verifier_metadata() {
         let statement = format!("0x{}40", "ab".repeat(32));
         let args = ["prove", "--verify", "--expected-statement", &statement];
@@ -927,6 +1044,11 @@ mod tests {
         assert_eq!(expected.digest, [0xab; 32]);
         assert_eq!(expected.count, 64);
         assert!(super::parse_expected_statement(&statement[2..66]).is_err());
+        for count in ["00", "41", "ff"] {
+            assert!(
+                super::parse_expected_statement(&format!("{}{count}", "00".repeat(32))).is_err()
+            );
+        }
     }
 
     #[test]

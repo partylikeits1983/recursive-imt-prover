@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {BinaryTerminalProfile as Profile} from "./BinaryTerminalProfile.sol";
+import {BinaryTerminalProfile as Profile} from "imt-binary-profile/BinaryTerminalProfile.sol";
 
 /// All field elements travel as 16 little-endian bytes (constant coefficient first).
 library BinaryTerminalTranscript {

@@ -2,7 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {BinaryExtension as E} from "./BinaryExtension.sol";
-import {BinaryTerminalProfile as P} from "./BinaryTerminalProfile.sol";
+import {BinaryTerminalProfile as P} from "imt-binary-profile/BinaryTerminalProfile.sol";
 import {BinaryTerminalTranscript as T} from "./BinaryTerminalTranscript.sol";
 
 /// The three grand products certify the VM's push, pull and count buses.
@@ -26,7 +26,9 @@ library BinaryGrandProduct {
     }
 
     function verify(bytes calldata stream, bytes32[] calldata hashes)
-        internal pure returns (uint256[32] memory point, uint256[3] memory values)
+        internal
+        pure
+        returns (uint256[32] memory point, uint256[3] memory values)
     {
         values[0] = T.scalar(stream, P.BUS_GRAND);
         values[1] = values[0];
@@ -44,9 +46,9 @@ library BinaryGrandProduct {
             uint256[32] memory next;
             for (uint256 i; i < width; ++i) {
                 uint256 r = sample(hashes, first + 1 + i);
-                uint256 total;
-                uint256 tail;
-                for (uint256 j = degree; j != 0; --j) {
+                uint256 total = T.scalar(stream, cursor + degree - 1);
+                uint256 tail = total;
+                for (uint256 j = degree - 1; j != 0; --j) {
                     uint256 c = T.scalar(stream, cursor + j - 1);
                     total ^= c;
                     tail = c ^ E.mul(r, tail);
@@ -56,7 +58,9 @@ library BinaryGrandProduct {
                 next[step + i] = r;
             }
             uint256 y = word(plan, pos + 3);
-            for (uint256 i; i < step; ++i) next[i] = sample(hashes, y + i);
+            for (uint256 i; i < step; ++i) {
+                next[i] = sample(hashes, y + i);
+            }
             uint256[3] memory products;
             for (uint256 side; side < 3; ++side) {
                 uint256 a = T.scalar(stream, cursor);

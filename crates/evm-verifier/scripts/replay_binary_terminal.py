@@ -10,7 +10,7 @@ from replay_native_openings import abi_bytes, local_chain, word
 from replay_native_root import artifact, deploy
 
 
-def replay_roots(bundle, trace, statement, anvil, derive_target=False, derive_basis=False):
+def replay_roots(bundle, trace, statement, anvil, derive_target=False, derive_basis=False, tables=False, execution=False):
     saved, _, _, header, _, _ = profile(trace, bundle)
     children = statement["children"]
     if len(children) != bundle[32] or any(
@@ -21,10 +21,16 @@ def replay_roots(bundle, trace, statement, anvil, derive_target=False, derive_ba
     if any(len(root) != 32 for root in roots):
         raise ValueError("invalid IMT root width")
     out = artifact_directory(saved["iv"], header[-1])
-    name = "BinaryTerminalOpenings"
+    name = "BinaryTerminalTables" if tables or execution else "BinaryTerminalOpenings"
     methods = artifact(name, name, out)["methodIdentifiers"]
     method = "checkRootListOpening"
-    if derive_basis:
+    if execution:
+        method = "checkRootListExecution"
+        derive_basis = True
+    elif tables:
+        method = "checkRootListTables"
+        derive_basis = True
+    elif derive_basis:
         method = "checkRootListStackOpening"
     elif derive_target:
         method = "checkRootListStackTarget"
@@ -64,7 +70,17 @@ def replay_roots(bundle, trace, statement, anvil, derive_target=False, derive_ba
             )
             if fork == "prague":
                 expected_osaka = int(receipt["gasUsed"], 16) <= TX_LIMIT
-                for altered in ([roots[1], roots[0], *roots[2:]], [roots[1], *roots[1:]], roots[:-1]):
+                mutations = [roots[:-1], [*roots, roots[-1]]]
+                different = next((i for i, root in enumerate(roots) if root != roots[0]), None)
+                if different is not None:
+                    swapped = roots.copy()
+                    swapped[0], swapped[different] = swapped[different], swapped[0]
+                    mutations.extend([swapped, [roots[different], *roots[1:]]])
+                else:
+                    changed = bytearray(roots[0])
+                    changed[0] ^= 1
+                    mutations.append([bytes(changed), *roots[1:]])
+                for altered in mutations:
                     if call(altered, False)["status"] != "0x0":
                         raise ValueError("accepted changed IMT roots")
             elif (receipt["status"] == "0x1") != expected_osaka:
@@ -173,18 +189,20 @@ if __name__ == "__main__":
     parser.add_argument("--whir", action="store_true", help="also check the complete WHIR polynomial opening")
     parser.add_argument("--derive-target", action="store_true", help="derive the stack target onchain for --roots")
     parser.add_argument("--derive-stack", action="store_true", help="derive both the target and basis onchain for --roots")
+    parser.add_argument("--tables", action="store_true", help="also check the bus and execution tables for --roots")
+    parser.add_argument("--execution", action="store_true", help="check all VM tables and Keccak rounds for --roots")
     parser.add_argument(
         "--roots",
         type=Path,
         help="check the polynomial opening against the ordered roots in CLI statement.json",
     )
     args = parser.parse_args()
-    if (args.derive_target or args.derive_stack) and not args.roots:
+    if (args.derive_target or args.derive_stack or args.tables or args.execution) and not args.roots:
         parser.error("onchain stack derivation requires --roots")
     if args.roots:
         replay_roots(
             args.bundle.read_bytes(), args.trace.read_text(), json.loads(args.roots.read_text()), args.anvil,
-            args.derive_target, args.derive_stack
+            args.derive_target, args.derive_stack, args.tables, args.execution
         )
     else:
         replay(args.bundle.read_bytes(), args.trace.read_text(), args.anvil, args.whir)

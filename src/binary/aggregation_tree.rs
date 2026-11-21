@@ -90,6 +90,18 @@ impl TreeStatement {
                 && usize::from(left.count) <= MAX_CHILDREN / 2,
             "merge requires equal power-of-two counts, each at most 32"
         );
+        Self::merge_ordered(left, right)
+    }
+
+    /// In an ordered list the left subtree is full, with at most as many
+    /// real leaves in the right subtree. A single trailing leaf stays a leaf.
+    pub fn merge_ordered(left: &Self, right: &Self) -> Result<Self> {
+        ensure!(
+            left.count.is_power_of_two()
+                && usize::from(left.count) <= MAX_CHILDREN / 2
+                && (1..=left.count).contains(&right.count),
+            "invalid ordered subtree sizes"
+        );
         let mut message = NODE_DOMAIN.to_vec();
         message.extend(left.digest);
         message.push(left.count);
@@ -97,7 +109,7 @@ impl TreeStatement {
         message.push(right.count);
         Ok(Self {
             digest: keccak(&message),
-            count: left.count * 2,
+            count: left.count + right.count,
         })
     }
 
@@ -107,16 +119,22 @@ impl TreeStatement {
             count.is_power_of_two() && count <= MAX_CHILDREN,
             "tree requires a power-of-two count in 1..=64"
         );
-        let mut level: Vec<_> = public.children.iter().map(Self::leaf).collect();
-        while level.len() > 1 {
-            level = level
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| Self::merge(&pair[0], &pair[1]))
-                .collect::<Result<_>>()?;
+        Self::from_ordered_children(&public.children)
+    }
+
+    pub fn from_ordered_children(children: &[ClientPublic]) -> Result<Self> {
+        ensure!(
+            (1..=MAX_CHILDREN).contains(&children.len()),
+            "expected 1..=64 children"
+        );
+        if let [child] = children {
+            return Ok(Self::leaf(child));
         }
-        Ok(level.remove(0))
+        let (left, right) = children.split_at(children.len().next_power_of_two() / 2);
+        Self::merge_ordered(
+            &Self::from_ordered_children(left)?,
+            &Self::from_ordered_children(right)?,
+        )
     }
 
     /// Ordered batch digest followed by its unsigned one-byte leaf count.

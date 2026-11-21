@@ -44,7 +44,69 @@ for the opening check. Both entry points take three reduction values from Rust.
 Full onchain verification for this encoding and the 11M gas target remain open.
 [Checks and gas receipts](docs/ethereum-root-verification.md#binary-leanvm-terminal-transcript-and-opening)
 
+## Native leanVM hiding demo
+
+```sh
+cargo prove-zk -n 16 -j 4 --keep --out run/native-zk-16
+cargo prove-zk --verify -n 16 --out run/native-zk-16 --records run/native-zk-16/records.bin
+```
+
+The first command shows the same proof tree as `cargo prove` while it generates fresh experimental hiding proofs and aggregates them into `parent.lvm`. A separate process verifies the parent against the ordered records. Choose any client count from 1 through 64. With no `--out`, the demo creates a new directory under `run/` and prints its path. The first run builds the pinned RISC-V leanVM revision and eight-lane patch in a local cache. It requires Python 3, Git, and the pinned Rust toolchain's `rust-src` component on macOS or Linux.
+
+`-j` sets how many proofs can run at once. `--threads` sets the total prover thread budget and defaults to four. A worker configured for concurrent jobs uses one thread per proof. A worker configured for one job, such as the aggregation worker for a two-client batch, uses the full budget.
+
+The directory holds one proof per real client, the ordered `records.bin` file and the single aggregate. Native timings and protocol details go to `stages.log`. Use `--verbose` to show those details live. Each record is the 32-byte root, 32-byte input tag and 32-byte output commitment, in that order. Supply an independently obtained copy with `--records` when using the verification command. The verifier requires distinct input tags and deterministically repeats the last node at each incomplete level. The first repeated tag marks where padding starts. If every tag is unique, the expanded list has exactly the original count. All real records remain in their original order, and the demo generates no extra client proofs for padding.
+
+The demo defaults to the experimental hiding profile. Use `--profile plain` to compare with ordinary execution proofs, and select the same mode when verifying. The end-to-end privacy and knowledge-soundness proofs remain open. [How the hiding mode works and what Lean would need to prove](docs/leanvm-native-zk-formalization.md) · [Measurements and proof formats](docs/leanvm-native-zk-results.md)
+
 ## Aggregate masked client proofs in LeanVM
+
+For the BabyBear privacy-pool circuit, generate the clients separately and
+hand the aggregator the resulting public directory:
+
+```sh
+cargo prove --backend leanvm-babybear -n 16 --threads 4 --prepare-children run/babybear-clients
+cargo prove --backend leanvm-babybear -n 16 -j 2 --threads 4 --from-children run/babybear-clients --checkpoint-dir run/babybear-nodes --compact-root --keep --out run/babybear-root
+cargo prove --verify --out run/babybear-root
+```
+
+Each BabyBear client opens a private record under its own IMT root and publishes
+the root, input tag and replacement commitment. The verifier hashes the ordered
+list of these records and checks its digest and count against the root proof.
+The binary LeanVM program verifies the hiding FRI proof using public verifier
+advice. The BabyBear backend defaults to a 128-bit per-round LeanVM target.
+Use `--leanvm-round-bits 125` when proving and verifying the upstream-grinding benchmark.
+The client samples masks and Merkle salts from the OS. A test-only simulator
+generates the complete client view from public records in a programmable random
+oracle. The numerical statistical privacy bound and the composed 128-bit
+knowledge bound remain open. Root approval and spent-tag tracking belong to the
+settlement contract.
+[Record circuit and measurements](docs/binary-security.md#babybear-privacy-pool-records-in-binary-leanvm) · [Client privacy analysis](docs/babybear-client-privacy.md)
+
+An individual client can pass its own private witness on standard input. The
+JSON object contains four 32-byte arrays (`input_label`, `input_nonce`,
+`output_label`, `output_nonce`), a `u64` `quantity`, a `u32` `leaf_index`
+and `merkle_path` with 32 sibling byte arrays, leaf level first. The command
+writes the proof and its three public fields to a fresh directory. An aggregator
+receives one directory per client and can specify their order on the command line.
+
+```sh
+cargo prove --backend leanvm-babybear --witness-file - --prepare-children run/alice-public < alice-private.json
+cargo prove --backend leanvm-babybear --from-client run/alice-public --from-client run/bob-public --compact-root --keep --out run/settlement
+```
+
+Wrapping can also run on independent machines. A worker publishes a regular
+one-client bundle. The aggregator verifies each wrapper against the pinned
+BabyBear verifier program and the supplied public record, then proves the
+ordered merges. Each worker receives only the client's public submission.
+
+```sh
+cargo prove --from-client run/alice-public --keep --out run/alice-wrapped
+cargo prove --from-client run/bob-public --keep --out run/bob-wrapped
+cargo prove --from-wrapped-client run/alice-wrapped --from-wrapped-client run/bob-wrapped --compact-root --keep --out run/settlement-from-wrappers
+```
+
+The separate masked preimage backend can be run with:
 
 ```sh
 cargo prove --backend leanvm-masked -n 2 -j 1 --threads 4 --keep --out run/masked-pair
@@ -56,6 +118,20 @@ verifies the serialized masked proof against the client's public root. A binary
 parent then verifies the two recursive proofs and commits to the ordered roots.
 Use `--prepare-children DIR` with the same backend and batch size to save the
 native masked proofs, and `--from-children DIR` to aggregate them separately.
+
+Both LeanVM backends accept 1 through 64 clients. An uneven batch uses one
+proof per client and exactly `n - 1` merges. A trailing subtree carries its
+existing proof to the next merge. For example, a three-client proof binds the
+ordered pair of the first two roots and the third root, with subtree counts
+two and one. Balanced runs retain their original verifier keys.
+
+Pass `--compact-root` to use the rate-1/32 Keccak transcript at the final merge.
+The saved verifier metadata selects its transcript during independent verification.
+
+```sh
+cargo prove --backend leanvm-masked -n 3 -j 1 --threads 4 --compact-root --keep --out run/masked-three
+cargo prove --verify --out run/masked-three
+```
 
 On four M2 Pro threads it took **219 s and 279 s** to wrap two saved masked
 clients. Their ordinary merge took **0.897 s** and produced **286,416 bytes**.

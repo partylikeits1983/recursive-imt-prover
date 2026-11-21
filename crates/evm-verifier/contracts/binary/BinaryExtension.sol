@@ -26,16 +26,27 @@ library BinaryExtension {
         return (K.square64(uint64(a)) ^ h) | (uint256(twice) << 64);
     }
 
+    function frobenius(uint64 a, uint256 steps) private pure returns (uint64) {
+        for (uint256 i; i < steps; ++i) a = K.square64(a);
+        return a;
+    }
+
     /// One inversion serves a whole point by Montgomery's batch-inversion trick.
     function inverse(uint256 a) internal pure returns (uint256) {
+        uint64 lo = uint64(a);
         uint64 hi = uint64(a >> 64);
-        uint256 conjugate = a ^ K.mul64(hi, 2);
-        uint64 norm = uint64(mul(a, conjugate));
-        // x^(2^64-2). The caller has removed zero factors.
-        uint64 v = norm;
-        for (uint256 i = 1; i < 63; ++i) {
-            v = K.mul64(K.square64(v), norm);
-        }
-        return mulBase(conjugate, K.square64(v));
+        uint64 twice = (hi << 1) ^ ((hi >> 63) * 0x1b);
+        uint64 norm = K.square64(lo ^ hi) ^ K.mul64(lo, twice);
+        // z_k = norm^(2^k - 1). Building z_63 uses eight base-field
+        // multiplications and 62 squarings; one final square gives the inverse.
+        uint64 z2 = K.mul64(K.square64(norm), norm);
+        uint64 z3 = K.mul64(K.square64(z2), norm);
+        uint64 z6 = K.mul64(frobenius(z3, 3), z3);
+        uint64 z7 = K.mul64(K.square64(z6), norm);
+        uint64 z14 = K.mul64(frobenius(z7, 7), z7);
+        uint64 z21 = K.mul64(frobenius(z14, 7), z7);
+        uint64 z42 = K.mul64(frobenius(z21, 21), z21);
+        uint64 z63 = K.mul64(frobenius(z42, 21), z21);
+        return mulBase(a ^ twice, K.square64(z63));
     }
 }

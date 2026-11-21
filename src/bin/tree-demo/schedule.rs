@@ -33,12 +33,14 @@ pub(super) fn run<L: Send, P: Send>(
     mut record: impl FnMut(Node, &P, Instant, Instant),
 ) -> Result<P> {
     let leaf_count = leaves.len();
-    let depth = leaf_count.ilog2();
-    let mut leaves = (leaf_count..).zip(leaves);
+    ensure!(leaf_count > 0, "empty proof tree");
+    let capacity = leaf_count.next_power_of_two();
+    let depth = capacity.ilog2();
+    let mut leaves = (capacity..).zip(leaves);
 
-    // Heap numbering puts the root at 1, leaves at leaf_count, and every
+    // Heap numbering puts the root at 1, leaves at capacity, and every
     // parent at half its children's index. Smaller IDs are closer to the root.
-    let mut completed: Vec<Option<P>> = (0..2 * leaf_count).map(|_| None).collect();
+    let mut completed: Vec<Option<P>> = (0..2 * capacity).map(|_| None).collect();
     let mut ready: BinaryHeap<Reverse<usize>> = BinaryHeap::new();
     let mut active_leaves = 0;
     let mut active_aggregates = 0;
@@ -83,7 +85,7 @@ pub(super) fn run<L: Send, P: Send>(
                 active_leaves + active_aggregates > 0,
                 "proof scheduler stalled"
             );
-            let (id, node, started, finished, result) = receive.recv()?;
+            let (mut id, node, started, finished, result) = receive.recv()?;
             let proof = match result {
                 Ok(result) => result?,
                 Err(panic) => resume_unwind(panic),
@@ -96,6 +98,14 @@ pub(super) fn run<L: Send, P: Send>(
                 active_leaves -= 1;
             } else {
                 active_aggregates -= 1;
+            }
+            // Carry the last subtree past missing right siblings. It keeps its
+            // original proof, path and leaf count until there is a real merge.
+            let mut span = 1usize << node.level;
+            let start = node.index * span;
+            while id.is_multiple_of(2) && start + span >= leaf_count {
+                id /= 2;
+                span *= 2;
             }
             completed[id] = Some(proof);
             if completed[id ^ 1].is_some() {
@@ -114,6 +124,45 @@ mod tests {
     };
 
     use super::{Input, Limits, Node, run};
+
+    #[test]
+    fn every_list_size_uses_each_leaf_once_in_order() -> anyhow::Result<()> {
+        // Keep this test on its own pool. The concurrency test configures the global pool.
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
+        pool.install(|| {
+            for n in 1usize..=64 {
+                let mut nodes = 0;
+                let ordered = run::<usize, Vec<usize>>(
+                    (0..n).collect(),
+                    Limits {
+                        jobs: 2,
+                        leaves: 2,
+                        aggregates: 2,
+                    },
+                    |node, input| {
+                        let result = match input {
+                            Input::Leaf(i) => vec![i],
+                            Input::Pair([mut left, right]) => {
+                                assert!(left.len().is_power_of_two() && right.len() <= left.len());
+                                left.extend(right);
+                                left
+                            }
+                        };
+                        assert_eq!(node.index << node.level, result[0]);
+                        assert_eq!(
+                            node.level,
+                            result.len().next_power_of_two().ilog2() as usize
+                        );
+                        Ok(result)
+                    },
+                    |_, _, _, _| nodes += 1,
+                )?;
+                assert_eq!(ordered, (0..n).collect::<Vec<_>>());
+                assert_eq!(nodes, 2 * n - 1);
+            }
+            Ok(())
+        })
+    }
 
     #[test]
     fn fills_slots_across_levels_and_prefers_ready_parents() {

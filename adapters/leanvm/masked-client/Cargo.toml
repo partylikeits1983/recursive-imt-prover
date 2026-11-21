@@ -15,3 +15,26 @@ isa = { git = "https://github.com/leanEthereum/leanVM", rev = "73c2cc094c0be4a1c
 zkdsl_compiler = { git = "https://github.com/leanEthereum/leanVM", rev = "73c2cc094c0be4a1c5af6ec613e8021c9e16da87" }
 verifier = { git = "https://github.com/leanEthereum/leanVM", rev = "73c2cc094c0be4a1c5af6ec613e8021c9e16da87" }
 experimental_lean_vm_core = { git = "https://github.com/leanEthereum/leanVM", rev = "73c2cc094c0be4a1c5af6ec613e8021c9e16da87" }
+
+[dev-dependencies]
+itertools = "0.15"
+p3-util = "=0.9.0-rc.2"
+serde = "1"
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+p3-air = "=0.9.0-rc.2"
+p3-baby-bear = "=0.9.0-rc.2"
+p3-challenger = "=0.9.0-rc.2"
+p3-commit = "=0.9.0-rc.2"
+p3-dft = "=0.9.0-rc.2"
+p3-field = "=0.9.0-rc.2"
+p3-fri = "=0.9.0-rc.2"
+p3-keccak = "=0.9.0-rc.2"
+p3-keccak-air = "=0.9.0-rc.2"
+p3-matrix = "=0.9.0-rc.2"
+p3-merkle-tree = "=0.9.0-rc.2"
+p3-symmetric = "=0.9.0-rc.2"
+p3-uni-stark = "=0.9.0-rc.2"
+postcard = { version = "1", features = ["alloc"] }
+rand = { version = "0.10", features = ["std_rng", "sys_rng"] }

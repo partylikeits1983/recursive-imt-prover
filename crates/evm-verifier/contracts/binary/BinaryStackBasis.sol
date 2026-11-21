@@ -2,7 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {BinaryExtension as E} from "./BinaryExtension.sol";
-import {BinaryTerminalProfile as P} from "./BinaryTerminalProfile.sol";
+import {BinaryTerminalProfile as P} from "imt-binary-profile/BinaryTerminalProfile.sol";
 import {BinaryTerminalTranscript} from "./BinaryTerminalTranscript.sol";
 import {BinaryWhir} from "./BinaryWhir.sol";
 

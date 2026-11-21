@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 type Hash = [u8; 32];
 const MASKED_CLIENT: bool = false;
+const VARIABLE_COUNT: bool = false;
+const BABYBEAR_CLIENT: bool = false;
 const BENCHMARK_LEAVES: usize = 64;
 const LEAF_LOG_INV_RATE: usize = 2;
 const MERGE_LOG_INV_RATE: usize = 1;
@@ -38,7 +40,7 @@ impl Statement {
         }
     }
     fn merge(a: Self, b: Self) -> Self {
-        assert!(a.count == b.count && a.count.is_power_of_two() && a.count <= 32);
+        assert!(compatible(a.count, b.count));
         Self {
             digest: hash(&[
                 b"IMT-AGG-NODE-V2",
@@ -47,7 +49,7 @@ impl Statement {
                 &b.digest,
                 &[b.count],
             ]),
-            count: 2 * a.count,
+            count: a.count + b.count,
         }
     }
     fn public(self, d: &DeferredBytecodeClaim) -> [F128; 2] {
@@ -62,6 +64,11 @@ impl Statement {
             ]);
         hash_to_scalars(&keccak256::hash(&cell_bytes(header.chain(d.cells()))))
     }
+}
+
+fn compatible(left: u8, right: u8) -> bool {
+    left.is_power_of_two() && left <= 32 && right > 0 && right <= left
+        && (VARIABLE_COUNT || left == right)
 }
 
 struct Node {
@@ -86,16 +93,46 @@ fn verify_with_transcript(
     transcript: Transcript,
 ) -> bool {
     let deferred = DeferredBytecodeClaim::recompute(proof.bytecode_point.clone());
+    check_execution(proof, claim, transcript, &deferred).is_ok()
+}
+
+fn check_execution(
+    proof: &AggregateProof,
+    claim: Statement,
+    transcript: Transcript,
+    deferred: &DeferredBytecodeClaim,
+) -> Result<verifier::Summary, verifier::VerifierError> {
     let check = match transcript {
         Transcript::Recursive => verifier::verify_execution,
         Transcript::Terminal => verifier::verify_hash_chain_execution,
     };
     check(
         unified_guest().bytecode(),
-        &public_input_bytes(&claim.public(&deferred)),
+        &public_input_bytes(&claim.public(deferred)),
         &proof.proof,
     )
-    .is_ok()
+}
+
+/// Export the two public evaluations of the *verified* terminal program, in
+/// carried-claim then execution-bus order. The format for each claim is its
+/// LSB-first coordinates followed by its value, all as little-endian F128.
+fn write_bytecode_claims(
+    path: &std::path::Path,
+    deferred: &DeferredBytecodeClaim,
+    summary: &verifier::Summary,
+) -> Result<(), String> {
+    use std::io::Write;
+    let point: Vec<_> = deferred.bytecode_point.iter().map(to_scalar).collect();
+    let bus = &summary.bytecode_point;
+    let bus_value = unified_guest().bytecode().evaluate(bus).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    for value in point.into_iter().chain([to_scalar(&deferred.bytecode_value)])
+        .chain(bus.iter().copied()).chain([bus_value])
+    {
+        bytes.extend(value.c0.to_le_bytes());
+        bytes.extend(value.c1.to_le_bytes());
+    }
+    std::fs::File::create_new(path).and_then(|mut f| f.write_all(&bytes)).map_err(|e| e.to_string())
 }
 
 fn start(claim: Statement) -> Hints {
@@ -194,7 +231,7 @@ fn masked_leaf(input: &std::path::Path) -> Result<Node, String> {
         let length=size(&mut bytes)?;
         if !(1..=96).contains(&length){return Err("invalid masked proof key".into());}
         let key=std::str::from_utf8(take(&mut bytes,length)?).map_err(|e|e.to_string())?;
-        if matches!(key,"count"|"fs_seed"|"child_count"|"child_digests"|"word_bits"|"leaf_defer") || !names.insert(key) {return Err("reserved or duplicate proof stream".into());}
+        if matches!(key,"count"|"fs_seed"|"child_count"|"split_bits"|"child_digests"|"word_bits"|"leaf_defer") || !names.insert(key) {return Err("reserved or duplicate proof stream".into());}
         let entries=size(&mut bytes)?;
         if entries>bytes.len()/4 {return Err("truncated stream".into());}
         let mut stream=Vec::new();
@@ -251,10 +288,16 @@ fn leaves(batch: usize) -> Result<Vec<Node>, String> {
 }
 
 fn merge(a: &Node, b: &Node, rate: usize, transcript: Transcript) -> Result<Node, String> {
-    let children = [a, b];
     let claim = Statement::merge(a.claim, b.claim);
+    let children=[a,b];
     let mut h = start(claim);
-    h.push("child_count", vec![F128::from(u128::from(a.claim.count))]);
+    if BABYBEAR_CLIENT {h.push("bb_mode",vec![F128::from(2u128)]);}
+    if VARIABLE_COUNT {
+        let bits = (0..6).map(|i| F128::from(u128::from(((claim.count - 1) >> i) & 1))).collect();
+        h.push("split_bits", bits);
+    } else {
+        h.push("child_count", vec![F128::from(u128::from(a.claim.count))]);
+    }
     h.push(
         "child_digests",
         children
@@ -263,6 +306,10 @@ fn merge(a: &Node, b: &Node, rate: usize, transcript: Transcript) -> Result<Node
             .collect(),
     );
     split(&mut h, a.claim.digest);
+    prove_pair(children, claim, h, rate, transcript)
+}
+
+fn prove_pair(children:[&Node;2],claim:Statement,mut h:Hints,rate:usize,transcript:Transcript)->Result<Node,String>{
     let carried_points: Vec<_> = children
         .iter()
         .map(|n| n.proof.bytecode_point.clone())
@@ -429,10 +476,20 @@ fn save(path: &std::path::Path, n: &Node) -> Result<(), String> {
 }
 
 fn load(path: &str) -> Result<Node, String> {
-    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut data = Vec::new();
+    if BABYBEAR_CLIENT {
+        const MAX_RECORD_PROOF: usize = 8 << 20;
+        file.take(MAX_RECORD_PROOF as u64 + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
+        if data.len() > MAX_RECORD_PROOF { return Err("oversized BabyBear recursive proof".into()); }
+    } else {
+        let mut file = file;
+        file.read_to_end(&mut data).map_err(|e| e.to_string())?;
+    }
     let (header, wire) = data.split_at_checked(33).ok_or("short IMT bundle")?;
     let count = header[32];
-    if !count.is_power_of_two() || count > 64 {
+    if !(BABYBEAR_CLIENT && count==0) && (!(1..=64).contains(&count) || (!VARIABLE_COUNT && !count.is_power_of_two())) {
         return Err("invalid IMT count".into());
     }
     Ok(Node {
@@ -459,29 +516,45 @@ fn worker() -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     for request in io::stdin().lock().lines() {
         let line = request.map_err(|e| e.to_string())?;
-        let (level, index) = line.split_once(' ').ok_or("expected level and index")?;
-        let level = level.parse::<usize>().map_err(|e| e.to_string())?;
-        let index = index.parse::<usize>().map_err(|e| e.to_string())?;
-        if level > 6 || index >= (64 >> level) {
+        let (line, transcript) = match line.strip_suffix(" terminal") {
+            Some(body) => (body, Transcript::Terminal),
+            None => (line.as_str(), Transcript::Recursive),
+        };
+        let fields: Vec<_> = line.split_whitespace().map(str::parse::<usize>).collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+        let (&level, &index, count) = match fields.as_slice() {
+            [level, index] if *level <= 6 => (level, index, 1usize << *level),
+            [level, index, count] => (level, index, *count),
+            _ => return Err("expected level, position and subtree count".into()),
+        };
+        if !(1..=64).contains(&count) || level != count.next_power_of_two().ilog2() as usize
+            || index >= (64 >> level) || (!VARIABLE_COUNT && !count.is_power_of_two()) {
             return Err("invalid proof tree position".into());
         }
         let start = Instant::now();
+        if level == 0 && matches!(transcript, Transcript::Terminal) {
+            return Err("compact terminal profile requires a merge".into());
+        }
         let node = if level == 0 && MASKED_CLIENT {
             masked_leaf(std::path::Path::new(&format!("{index}.masked")))?
         } else if level == 0 {
             let data = std::fs::read(format!("{index}.witness")).map_err(|e| e.to_string())?;
             leaf_from_bytes(&data)?
         } else {
+            let left_count = 1 << (level - 1);
+            let right_count = count - left_count;
+            let right_height = right_count.next_power_of_two().ilog2() as usize;
+            let right_index = ((index << level) + left_count) >> right_height;
             let left = load(&format!("{}-{}.imt", level - 1, 2 * index))?;
-            let right = load(&format!("{}-{}.imt", level - 1, 2 * index + 1))?;
-            if left.claim.count != 1 << (level - 1) || right.claim.count != left.claim.count {
+            let right = load(&format!("{right_height}-{right_index}.imt"))?;
+            if usize::from(left.claim.count) != left_count || usize::from(right.claim.count) != right_count {
                 return Err("unexpected child counts".into());
             }
-            merge(&left, &right, MERGE_LOG_INV_RATE, Transcript::Recursive)?
+            let rate = match transcript { Transcript::Recursive => MERGE_LOG_INV_RATE, Transcript::Terminal => 5 };
+            merge(&left, &right, rate, transcript)?
         };
         let prove_ms = start.elapsed().as_secs_f64() * 1000.;
         let t = Instant::now();
-        if !verify(&node.proof, node.claim) {
+        if !verify_with_transcript(&node.proof, node.claim, transcript) {
             return Err("generated node failed native verification".into());
         }
         let verify_ms = t.elapsed().as_secs_f64() * 1000.;
@@ -531,7 +604,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
             .filter(|v| (verifier::MIN_LOG_INV_RATE..=max).contains(v))
             .ok_or_else(|| format!("root log inverse rate must be 1..{max}"))
     };
+    // BABYBEAR_COMMANDS
     match args {
+        [cmd, path] if cmd == "export-bytecode" => {
+            use std::io::Write;
+            let program = unified_guest();
+            let file = std::fs::File::create_new(path).map_err(|e| e.to_string())?;
+            let mut writer = std::io::BufWriter::new(file);
+            for word in program.stacked_bytecode() {
+                writer.write_all(&word.to_le_bytes()).map_err(|e| e.to_string())?;
+            }
+            writer.flush().map_err(|e| e.to_string())?;
+            println!("program={} words={}", hex(&program.bytecode().fiat_shamir_iv()), program.stacked_bytecode().len());
+            Ok(())
+        }
         [cmd] if cmd == "worker" => worker(),
         [cmd] if cmd == "benchmark" => benchmark(BENCHMARK_LEAVES, MERGE_LOG_INV_RATE, None),
         [cmd,input,output] if cmd=="masked-leaf" && MASKED_CLIENT => {
@@ -569,7 +655,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let log_inv_rate = r.first().map(|s| rate(s, max_rate)).transpose()?.unwrap_or(default_rate);
             let a = load(left)?;
             let b = load(right)?;
-            if a.claim.count != b.claim.count || a.claim.count > 32 {
+            if !compatible(a.claim.count, b.claim.count) {
                 return Err("incompatible child counts".into());
             }
             if !verify(&a.proof, a.claim) || !verify(&b.proof, b.claim) {
@@ -585,18 +671,34 @@ pub fn run(args: &[String]) -> Result<(), String> {
             report(&node);
             Ok(())
         }
-        [cmd, file, digest, count] if matches!(cmd.as_str(), "verify" | "verify-terminal") => {
+        [cmd, file, digest, count, extra @ ..] if matches!(cmd.as_str(), "verify" | "verify-terminal") => {
+            let claims_out = match extra {
+                [] => None,
+                [option, file] if cmd == "verify-terminal" && option == "--bytecode-claims" => Some(Path::new(file)),
+                _ => return Err("unexpected verifier options".into()),
+            };
+            let prepared = Instant::now();
             let node = load(file)?;
+            if node.claim.count == 0 {
+                return Err("a public IMT root requires at least one complete client".into());
+            }
             if digest != &hex(&node.claim.digest) || count != &node.claim.count.to_string() {
                 return Err("unexpected IMT statement".into());
             }
             let transcript = if cmd == "verify-terminal" { Transcript::Terminal } else { Transcript::Recursive };
-            if !verify_with_transcript(&node.proof, node.claim, transcript) {
-                return Err("invalid proof".into());
+            let prepare_ms = prepared.elapsed().as_secs_f64() * 1_000.;
+            let checked = Instant::now();
+            let deferred = DeferredBytecodeClaim::recompute(node.proof.bytecode_point.clone());
+            let summary = check_execution(&node.proof, node.claim, transcript, &deferred)
+                .map_err(|error| format!("invalid proof: {error}"))?;
+            let verify_ms = checked.elapsed().as_secs_f64() * 1_000.;
+            if let Some(path) = claims_out {
+                write_bytecode_claims(path, &deferred, &summary)?;
             }
+            println!("program_setup_and_decode_ms={prepare_ms:.3} native_verify_ms={verify_ms:.3}");
             report(&node);
             Ok(())
         }
-        _ => Err("expected benchmark [--out NEW_DIR | COUNT ROOT_LOG_INV_RATE [NEW_DIR]], leaf WITNESS BUNDLE, (merge | terminal-merge) LEFT RIGHT [ROOT_LOG_INV_RATE] BUNDLE, or (verify | verify-terminal) BUNDLE EXPECTED_DIGEST COUNT".into()),
+        _ => Err("expected benchmark [--out NEW_DIR | COUNT ROOT_LOG_INV_RATE [NEW_DIR]], export-bytecode NEW_PATH, leaf WITNESS BUNDLE, (merge | terminal-merge) LEFT RIGHT [ROOT_LOG_INV_RATE] BUNDLE, or (verify | verify-terminal) BUNDLE EXPECTED_DIGEST COUNT".into()),
     }
 }

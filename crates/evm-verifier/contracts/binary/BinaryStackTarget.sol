@@ -2,7 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {BinaryExtension as E} from "./BinaryExtension.sol";
-import {BinaryTerminalProfile as P} from "./BinaryTerminalProfile.sol";
+import {BinaryTerminalProfile as P} from "imt-binary-profile/BinaryTerminalProfile.sol";
 import {BinaryTerminalTranscript as T} from "./BinaryTerminalTranscript.sol";
 
 /// The batched claimed value on the VM's stacked polynomial. The native ring switch

@@ -3,12 +3,28 @@ pragma solidity ^0.8.28;
 
 import {FixtureReader} from "./NativeKeccak.t.sol";
 import {BinaryTerminalOpenings} from "../contracts/binary/BinaryTerminalOpenings.sol";
+import {BinaryExecutionTables} from "../contracts/binary/BinaryExecutionTables.sol";
+import {BinaryKeccakRounds} from "../contracts/binary/BinaryKeccakRounds.sol";
+import {BinaryGrandProduct} from "../contracts/binary/BinaryGrandProduct.sol";
+import {BinaryTerminalProfile as P} from "imt-binary-profile/BinaryTerminalProfile.sol";
 import {BinaryLaneFold} from "../contracts/binary/BinaryLaneFold.sol";
 import {BinaryExtension as E} from "../contracts/binary/BinaryExtension.sol";
 
+contract BinaryTestFrame is BinaryTerminalOpenings {
+    function inputs(bytes32 digest, uint8 count, bytes16 deferred, bytes calldata proof)
+        external
+        pure
+        returns (bytes memory stream, bytes32[] memory challenges)
+    {
+        (stream, challenges,,) = frame(digest, count, deferred, proof);
+    }
+}
+
 contract BinaryTerminalTest {
     FixtureReader private constant VM = FixtureReader(address(uint160(uint256(keccak256("hevm cheat code")))));
-    BinaryTerminalOpenings private immutable openings = new BinaryTerminalOpenings();
+    BinaryTestFrame private immutable openings = new BinaryTestFrame();
+    BinaryExecutionTables private immutable tables = new BinaryExecutionTables();
+    BinaryKeccakRounds private immutable rounds = new BinaryKeccakRounds();
 
     function publicStatement() internal pure virtual returns (bytes32, uint8, string memory) {
         return (
@@ -36,6 +52,23 @@ contract BinaryTerminalTest {
         return proof;
     }
 
+    function testKeccakRoundsAndOpenings() external view {
+        (string memory path, bytes16 deferred,,) = opening();
+        (bytes32 digest, uint8 count,) = publicStatement();
+        (bytes memory stream, bytes32[] memory hashes) = openings.inputs(digest,count,deferred,fixture(path));
+        rounds.verify(stream,hashes);
+        // Freeze the challenges to test the algebraic checks independently of Fiat–Shamir.
+        uint256[4] memory offsets = [P.OUTPUT_VALUE - 1284, P.OUTPUT_VALUE - 15, P.OUTPUT_VALUE, P.SLICES+63];
+        bytes4[4] memory errors = [BinaryKeccakRounds.ProductMismatch.selector,BinaryKeccakRounds.LayerMismatch.selector,
+            BinaryKeccakRounds.OutputMismatch.selector,BinaryKeccakRounds.InputMismatch.selector];
+        for (uint256 i; i<offsets.length; ++i) {
+            stream[offsets[i]*16] ^= bytes1(uint8(1));
+            (bool ok,bytes memory reason) = address(rounds).staticcall(abi.encodeCall(rounds.verify,(stream,hashes)));
+            require(!ok && bytes4(reason)==errors[i]);
+            stream[offsets[i]*16] ^= bytes1(uint8(1));
+        }
+    }
+
     function testCheckedNativeOpening() external view {
         (string memory path, bytes16 deferred, uint128 target, uint128 basis) = opening();
         (bytes32 digest, uint8 count,) = publicStatement();
@@ -44,6 +77,27 @@ contract BinaryTerminalTest {
         (bool accepted,) = address(openings)
             .staticcall(abi.encodeCall(openings.checkWhir, (digest, count, deferred, target ^ 1, basis, proof)));
         require(!accepted);
+    }
+
+    function testExecutionEquationsAgainstFixedChallenges() external view {
+        (string memory path, bytes16 deferred,,) = opening();
+        (bytes32 digest, uint8 count,) = publicStatement();
+        (bytes memory stream, bytes32[] memory challenges) = openings.inputs(digest, count, deferred, fixture(path));
+        tables.verify(stream, challenges);
+        uint256[3] memory positions = [P.BUS_GRAND, P.BUS_MEMORY + 13, P.BUS_CPU];
+        bytes4[3] memory errors = [
+            BinaryGrandProduct.InvalidBusProduct.selector,
+            BinaryExecutionTables.InvalidBytecodeShare.selector,
+            BinaryExecutionTables.InvalidTableSumcheck.selector
+        ];
+        for (uint256 i; i < positions.length; ++i) {
+            uint256 byteOffset = positions[i] * 16;
+            stream[byteOffset] ^= bytes1(uint8(1));
+            (bool ok, bytes memory data) =
+                address(tables).staticcall(abi.encodeCall(tables.verify, (stream, challenges)));
+            require(!ok && bytes4(data) == errors[i]);
+            stream[byteOffset] ^= bytes1(uint8(1));
+        }
     }
 
     function testCheckedOpeningBindsTheCLIListOfRoots() external view {

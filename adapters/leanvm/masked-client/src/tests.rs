@@ -3,6 +3,38 @@ use experimental_lean_vm_core::cpu::{execute, from_scalar};
 use recursive_imt_prover::binary::cli::membership_fixtures;
 
 #[test]
+fn unequal_subtree_counts_are_constrained_in_the_vm() -> Result<()> {
+    let source = format!(
+        "from snark_lib import *\n{}\n{}",
+        include_str!("../../recursion/imt_counts.py"),
+        "def main():\n    n = hint_witness(\"n\")\n    left, right = imt_counts(n)\n    public = 1\n    public[1] = left\n    public[GEN] = right\n    return\n"
+    );
+    let ast = zkdsl_compiler::parse(&source).map_err(anyhow::Error::msg)?;
+    let program: isa::Program = zkdsl_compiler::compile(&ast).into();
+    let run = |n: u64, bits: Vec<E>, left, right| {
+        let witness = vec![
+            ("n".into(), vec![vec![E::new(n, 0)]]),
+            ("split_bits".into(), vec![bits]),
+        ];
+        run_guest(&program, &witness, [E::new(left, 0), E::new(right, 0)])
+    };
+    for n in 2u64..=64 {
+        let bits: Vec<_> = (0..6).map(|j| E::new((n - 1) >> j & 1, 0)).collect();
+        let left = n.next_power_of_two() / 2;
+        run(n, bits.clone(), left, n - left)?;
+        assert!(run(n, bits.clone(), left, (n - left) ^ 1).is_err());
+        assert!(run(n ^ 1, bits.clone(), left, n - left).is_err());
+        let mut invalid = bits;
+        invalid[0] = E::new(2, 0);
+        assert!(run(n, invalid, left, n - left).is_err());
+    }
+    for n in [0, 1, 65] {
+        assert!(run(n, vec![E::new(0, 0); 6], 1, 1).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "generates a full masked depth-32 client proof and executes its stacked oracle verifier"]
 fn real_client_checkpoint_binds_statement_queries_and_paths() -> Result<()> {
     let params = Parameters::default();

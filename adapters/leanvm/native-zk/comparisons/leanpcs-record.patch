@@ -1,0 +1,415 @@
+diff --git a/crates/membership/quotient/benches/membership.rs b/crates/membership/quotient/benches/membership.rs
+index 928723e..ef16706 100644
+--- a/crates/membership/quotient/benches/membership.rs
++++ b/crates/membership/quotient/benches/membership.rs
+@@ -8,10 +8,10 @@ use std::time::Instant;
+ 
+ use fiat_shamir::transcript::Proof as WhirProof;
+ use primitives::test_rng::Rng;
+-use quotient::circuit::{membership, membership_inputs};
+-use quotient::opening::Commitment;
++use quotient::circuit::{anchor_cell, anchor_values, membership, membership_inputs};
++use quotient::opening::{self, Commitment};
+ use quotient::protocol::{Index, digest, open, prove_with_seed, verify, verify_openings};
+-use quotient::statement::{DEPTH, Secret};
++use quotient::statement::Secret;
+ 
+ #[global_allocator]
+ static ALLOCATOR: bench::Jemalloc = bench::Jemalloc;
+@@ -54,9 +54,13 @@ fn main() {
+     let peak_index = peak();
+ 
+     let secret = Secret {
+-        x: std::array::from_fn(|_| rng.next_u64() as u8),
+-        siblings: std::array::from_fn::<_, DEPTH, _>(|_| std::array::from_fn(|_| rng.next_u64() as u8)),
+-        directions: rng.next_u64() as u32,
++        input_label: [2; 32],
++        input_nonce: [7; 32],
++        output_label: [3; 32],
++        output_nonce: [42; 32],
++        quantity: 0xfedc_ba98_7654_3210,
++        siblings: std::array::from_fn(|i| [i as u8; 32]),
++        directions: 0xba1e_2222,
+     };
+     let statement = secret.statement();
+     // The proof's seed, from the test generator so that the proof digest repeats: `prove` draws a fresh one from
+@@ -65,6 +69,10 @@ fn main() {
+ 
+     let start = Instant::now();
+     let cells = circuit.cells(&membership_inputs(&secret));
++    circuit.check_k(&cells).expect("wiring and gates");
++    for (i, expected) in anchor_values(&statement.words()).into_iter().enumerate() {
++        assert_eq!(cells[anchor_cell(i)], expected, "pin {i}");
++    }
+     let witness_secs = time("witness (cells)", start);
+     let start = Instant::now();
+     let proved = prove_with_seed(&circuit, &index, &commitment, &statement, &cells, &seed);
+@@ -85,17 +93,33 @@ fn main() {
+     time("verify: reduction", start);
+     assert_eq!(commitments, proved.commitments);
+     let start = Instant::now();
++    for (i, ((on, claim), proof)) in claims
++        .on(&commitment, &commitments)
++        .into_iter()
++        .zip(&openings.0)
++        .enumerate()
++    {
++        println!(
++            "opening {i} verification {:?}, bytes={}",
++            opening::verify(&on, claim, proof),
++            opening_bytes(proof)
++        );
++    }
+     verify_openings(circuit.log_rows, &commitment, &commitments, &claims, &openings).expect("openings hold");
+     time("verify: openings", start);
+ 
+     println!(
+-        "{:<34}: {} bytes (statement 64, two roots, {} field elements)",
++        "{:<34}: {} bytes (statement 96, two roots, {} field elements)",
+         "calldata",
+-        64 + 2 * 32 + 24 * (proved.proof.stream.len() - 4),
++        96 + 2 * 32 + 24 * (proved.proof.stream.len() - 4),
+         proved.proof.stream.len() - 4
+     );
+     for (name, proof) in ["witness", "wiring", "copy (on T)"].into_iter().zip(&openings.0) {
+-        println!("{:<34}: {:.1} KiB", format!("opening: {name}"), opening_bytes(proof) as f64 / 1024.0);
++        println!(
++            "{:<34}: {:.1} KiB",
++            format!("opening: {name}"),
++            opening_bytes(proof) as f64 / 1024.0
++        );
+     }
+     // Pinned by hand: `dfcbadec8510a4f447488cef75b7c0b12ac17d40bdb4114a181e0df1c27a63e2` with the hidden layouts,
+     // before the EIP's PCS claims; `95df593db793e449baf7c43ace4d0f92db70ecb36572f53ec53253ab1751036d` with six claims on
+diff --git a/crates/membership/quotient/src/circuit.rs b/crates/membership/quotient/src/circuit.rs
+index d6b27a0..1fa887c 100644
+--- a/crates/membership/quotient/src/circuit.rs
++++ b/crates/membership/quotient/src/circuit.rs
+@@ -32,12 +32,12 @@
+ use primitives::field::F64;
+ use primitives::hash::{PI, RC, RHO, ROUNDS, STATE_LANES};
+ 
+-use crate::statement::{DEPTH, LEAF_PAD, Secret, Y_PAD};
++use crate::statement::{DEPTH, Secret};
+ 
+ /// The anchor rows, the first rows of the circuit: one a public word, then one a constant (`0`, `1`, `3`).
+ pub const PUBLIC_ROWS: usize = PUBLIC_WORDS + 3;
+ /// The public `K`-words, of [`WORD_BITS`] bits each.
+-pub const PUBLIC_WORDS: usize = 8;
++pub const PUBLIC_WORDS: usize = 12;
+ pub const WORD_BITS: usize = 64;
+ /// The constant the packing rows read as `X`: `V = Y + C + 3 C = Y + 2 C`.
+ pub const THREE: F64 = F64(3);
+@@ -51,8 +51,8 @@ pub const fn anchor_cell(k: usize) -> usize {
+ pub fn anchor_values(words: &[F64; PUBLIC_WORDS]) -> [F64; PUBLIC_ROWS] {
+     std::array::from_fn(|k| match k {
+         _ if k < PUBLIC_WORDS => words[k],
+-        8 => F64::ZERO,
+-        9 => F64::ONE,
++        _ if k == PUBLIC_WORDS => F64::ZERO,
++        _ if k == PUBLIC_WORDS + 1 => F64::ONE,
+         _ => THREE,
+     })
+ }
+@@ -280,15 +280,15 @@ impl Builder {
+         a
+     }
+ 
+-    /// Keccak-256 of a 64-byte block, its bits in byte order and low bit first; the digest likewise.
+-    pub fn keccak256_64(&mut self, message: &[Src]) -> Vec<Src> {
+-        assert_eq!(message.len(), 512);
++    /// Keccak-256 of a byte-aligned message shorter than one rate block, low bit first within each byte.
++    pub fn keccak256(&mut self, message: &[Src]) -> Vec<Src> {
++        assert!(message.len() < 1088 && message.len().is_multiple_of(8));
+         let mut state: State = [[Src::Zero; 64]; STATE_LANES];
+         for (b, &bit) in message.iter().enumerate() {
+             state[b / 64][b % 64] = bit;
+         }
+-        // Keccak's padding of a 64-byte message in one 136-byte block: 0x01 at byte 64, 0x80 at byte 135.
+-        state[8][0] = Src::One;
++        // Ethereum Keccak padding in a single 136-byte block.
++        state[message.len() / 64][message.len() % 64] = Src::One;
+         state[16][63] = Src::One;
+         let out = self.keccak_f(state);
+         (0..256).map(|b| out[b / 64][b % 64]).collect()
+@@ -314,7 +314,11 @@ impl Builder {
+         let sources = [&words[..], &[Src::Zero, Src::One, Src::Three]].concat();
+         for (row, &c) in self.rows[..PUBLIC_ROWS].iter_mut().zip(&sources) {
+             // A constant's anchor reads it as `Y` too, a cell of its cycle that is neither an `X` cell nor pinned.
+-            let y = if matches!(c, Src::One | Src::Three) { c } else { Src::Zero };
++            let y = if matches!(c, Src::One | Src::Three) {
++                c
++            } else {
++                Src::Zero
++            };
+             *row = Row { x: Src::Zero, y, c };
+         }
+         assert!(used_rows + RANDOM_ROWS <= n, "room for the random rows");
+@@ -508,56 +512,66 @@ pub enum CheckError {
+     Wiring(usize),
+ }
+ 
+-/// The 256 wires of `y` and of `root` (32 bytes each, bit `i` bit `i % 8` of byte `i / 8`) to the eight public
+-/// words they are read as ([`crate::statement::words`]): a word is eight bytes, big-endian.
+-pub fn public_words(y: &[Src], root: &[Src]) -> [Vec<Src>; PUBLIC_WORDS] {
++/// Public record wires in (root, tag, output) order, packed into big-endian words.
++pub fn public_words(fields: [&[Src]; 3]) -> [Vec<Src>; PUBLIC_WORDS] {
+     std::array::from_fn(|word| {
+-        let (bytes, chunk) = (if word < 4 { y } else { root }, word % 4);
++        let (bytes, chunk) = (fields[word / 4], word % 4);
+         (0..WORD_BITS)
+             .map(|j| bytes[8 * (8 * chunk + 7 - j / 8) + j % 8])
+             .collect()
+     })
+ }
+ 
+-fn constant_block(byte: u8) -> Vec<Src> {
+-    (0..256)
+-        .map(|i| {
+-            if (byte >> (i % 8)) & 1 == 1 {
+-                Src::One
+-            } else {
+-                Src::Zero
+-            }
+-        })
+-        .collect()
++fn bits(bytes: &[u8]) -> impl Iterator<Item = bool> {
++    bytes.iter().flat_map(|b| (0..8).map(move |i| b >> i & 1 == 1))
++}
++
++fn domain(bytes: &[u8]) -> Vec<Src> {
++    bits(bytes).map(|bit| if bit { Src::One } else { Src::Zero }).collect()
+ }
+ 
+-/// The membership statement: `y = H(x | 0x11..)`, and the path from `H(x | 0x22..)` up to `root`.
+ pub fn membership() -> Circuit {
+     let mut b = Builder::new();
+-    let x: Vec<Src> = (0..256).map(|_| b.input()).collect();
+-    let y = b.keccak256_64(&[&x[..], &constant_block(Y_PAD)].concat());
+-    let mut node = b.keccak256_64(&[&x[..], &constant_block(LEAF_PAD)].concat());
++    let mut input = |size| (0..size).map(|_| b.input()).collect::<Vec<_>>();
++    let label = input(256);
++    let nonce = input(256);
++    let output_label = input(256);
++    let output_nonce = input(256);
++    let quantity = input(64);
++    let open = domain(b"IMT-RECORD-OPEN1");
++    let tag = domain(b"IMT-RECORD-USED1");
++    let node = domain(b"IMT-KECCAK-NODE1");
++    let mut current = b.keccak256(&[&open[..], &label, &nonce, &quantity].concat());
+     for _ in 0..DEPTH {
+         let sibling: Vec<Src> = (0..256).map(|_| b.input()).collect();
+         let direction = b.input();
+-        // χ negates its middle input, so `left = node ⊕ (direction ∧ differ)` reads `¬direction` there.
+         let keep = b.not(direction);
+         let (mut left, mut right) = (Vec::with_capacity(256), Vec::with_capacity(256));
+         for i in 0..256 {
+-            let differ = b.xor(node[i], sibling[i]);
+-            let l = b.chi(node[i], keep, differ);
++            let differ = b.xor(current[i], sibling[i]);
++            let l = b.chi(current[i], keep, differ);
+             right.push(b.xor(l, differ));
+             left.push(l);
+         }
+-        node = b.keccak256_64(&[left, right].concat());
++        current = b.keccak256(&[&node[..], &left, &right].concat());
+     }
+-    b.finish(LOG_ROWS, &public_words(&y, &node))
++    let input_tag = b.keccak256(&[tag, nonce].concat());
++    let output_commitment = b.keccak256(&[open, output_label, output_nonce, quantity].concat());
++    b.finish(LOG_ROWS, &public_words([&current, &input_tag, &output_commitment]))
+ }
+ 
+-/// The free inputs of [`membership`] for a secret.
+ pub fn membership_inputs(secret: &Secret) -> Vec<bool> {
+-    let bits = |bytes: &[u8; 32]| -> Vec<bool> { (0..256).map(|i| (bytes[i / 8] >> (i % 8)) & 1 == 1).collect() };
+-    let mut inputs = bits(&secret.x);
++    let q = secret.quantity.to_le_bytes();
++    let mut inputs: Vec<bool> = [
++        &secret.input_label[..],
++        &secret.input_nonce,
++        &secret.output_label,
++        &secret.output_nonce,
++        &q,
++    ]
++    .into_iter()
++    .flat_map(bits)
++    .collect();
+     for (level, sibling) in secret.siblings.iter().enumerate() {
+         inputs.extend(bits(sibling));
+         inputs.push((secret.directions >> level) & 1 == 1);
+@@ -640,7 +654,10 @@ mod tests {
+                 continue;
+             }
+             assert!(!sources.contains(&Src::Free), "row {r} has a free cell");
+-            assert!(packing(r) || r < PUBLIC_ROWS || !sources.contains(&Src::Three), "row {r} reads 3");
++            assert!(
++                packing(r) || r < PUBLIC_ROWS || !sources.contains(&Src::Three),
++                "row {r} reads 3"
++            );
+             for src in sources {
+                 if let Src::Row(from) = src {
+                     assert!(from as usize >= PUBLIC_ROWS, "row {r} reads an anchor");
+@@ -665,7 +682,11 @@ mod tests {
+             }
+             assert_eq!(at, start, "the wiring is not a permutation");
+         }
+-        let anchors = [anchor_cell(PUBLIC_WORDS), anchor_cell(PUBLIC_WORDS + 1), anchor_cell(PUBLIC_WORDS + 2)];
++        let anchors = [
++            anchor_cell(PUBLIC_WORDS),
++            anchor_cell(PUBLIC_WORDS + 1),
++            anchor_cell(PUBLIC_WORDS + 2),
++        ];
+         for (r, row) in circuit.rows.iter().enumerate() {
+             for (role, src) in [row.x, row.y, row.c].into_iter().enumerate() {
+                 let source = match src {
+@@ -674,7 +695,11 @@ mod tests {
+                     Src::Three => anchors[2],
+                     Src::Row(from) => 4 * from as usize + 3,
+                     Src::Free => {
+-                        assert_eq!(circuit.sigma[4 * r + role] as usize, 4 * r + role, "a free cell's own cycle");
++                        assert_eq!(
++                            circuit.sigma[4 * r + role] as usize,
++                            4 * r + role,
++                            "a free cell's own cycle"
++                        );
+                         continue;
+                     }
+                 };
+diff --git a/crates/membership/quotient/src/protocol.rs b/crates/membership/quotient/src/protocol.rs
+index cd7d7fb..845ff5e 100644
+--- a/crates/membership/quotient/src/protocol.rs
++++ b/crates/membership/quotient/src/protocol.rs
+@@ -65,7 +65,7 @@ pub enum VerifyError {
+ }
+ 
+ /// The protocol's 16-byte name, the transcript label's first bytes ([`label`]).
+-pub const NAME: &[u8; 16] = b"pcs-quotient-kc3";
++pub const NAME: &[u8; 16] = b"pcs-quotient-imt";
+ 
+ /// What the verifier computes with: the field, or a recorder of its operations, which is how the EVM contract is
+ /// written (`crates/membership/evm`).
+@@ -639,14 +639,15 @@ pub fn witness_weights<S: Scalar>(t: S, omega: S, rho: S, z1: S) -> [S; 3] {
+ }
+ 
+ /// The transcript's seed: the protocol's name, the circuit's commitment (its root and out-of-domain answer) and the
+-/// statement (136 bytes).
++/// 96-byte public IMT record.
+ pub fn label(index: &Commitment, statement: &Statement) -> Vec<u8> {
+     [
+         NAME.as_slice(),
+         &index.root,
+         &pcs_claim::element_bytes(index.ood),
+-        &statement.y,
+         &statement.root,
++        &statement.tag,
++        &statement.output,
+     ]
+     .concat()
+ }
+diff --git a/crates/membership/quotient/src/statement.rs b/crates/membership/quotient/src/statement.rs
+index b97196c..dd6a71f 100644
+--- a/crates/membership/quotient/src/statement.rs
++++ b/crates/membership/quotient/src/statement.rs
+@@ -1,61 +1,56 @@
+ // Part of this repository. Adapted from leanVM (https://github.com/leanEthereum/leanVM), branch
+ // PCS-openings-aggregation, commit 651453c6, crates/flock/src/membership.rs (`Statement`, `Secret`),
+ // with the Keccak-256 statement (new here). MIT OR Apache-2.0; see AGENTS.md.
+-//! The statement: `y = H(x | 0x11^32)`, and a Merkle path of depth [`DEPTH`] from `H(x | 0x22^32)` up to
+-//! `root`, with `H` = Keccak-256 (Ethereum's `keccak256`) of a 64-byte block.
++//! The full depth-32 IMT record statement using Ethereum Keccak-256.
+ 
+ use primitives::field::F64;
+ use primitives::hash::hash as keccak256;
+ 
+ pub const DEPTH: usize = 32;
+ 
+-/// The domain constants the leaf and `y` are hashed with.
+-pub const Y_PAD: u8 = 0x11;
+-pub const LEAF_PAD: u8 = 0x22;
+-
+-/// `H(left | right)`.
+-pub fn pair(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
+-    keccak256(&[*left, *right].concat())
+-}
+-
+-/// The public values.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub struct Statement {
+-    pub y: [u8; 32],
+     pub root: [u8; 32],
++    pub tag: [u8; 32],
++    pub output: [u8; 32],
+ }
+ 
+ impl Statement {
+-    /// `y` then `root`, each as its four [`words`]: the eight `K`-words the circuit packs its public bits into and
+-    /// the verifier pins (`quotient::protocol`).
+-    pub fn words(&self) -> [F64; 8] {
+-        let ([a, b, c, d], [e, f, g, h]) = (words(&self.y), words(&self.root));
+-        [a, b, c, d, e, f, g, h]
++    pub fn words(&self) -> [F64; 12] {
++        let fields = [&self.root, &self.tag, &self.output].map(words);
++        std::array::from_fn(|i| fields[i / 4][i % 4])
+     }
+ }
+ 
+-/// What the prover knows. Bit `i` of `directions` says the sibling is on the left at level `i`.
+-#[derive(Clone, Debug)]
+ pub struct Secret {
+-    pub x: [u8; 32],
++    pub input_label: [u8; 32],
++    pub input_nonce: [u8; 32],
++    pub output_label: [u8; 32],
++    pub output_nonce: [u8; 32],
++    pub quantity: u64,
+     pub siblings: [[u8; 32]; DEPTH],
+     pub directions: u32,
+ }
+ 
+ impl Secret {
+-    /// The statement this secret proves, by hashing natively.
+     pub fn statement(&self) -> Statement {
+-        let leaf = pair(&self.x, &[LEAF_PAD; 32]);
++        let q = self.quantity.to_le_bytes();
++        let open =
++            |label: &[u8; 32], nonce: &[u8; 32]| keccak256(&[&b"IMT-RECORD-OPEN1"[..], label, nonce, &q].concat());
++        let leaf = open(&self.input_label, &self.input_nonce);
+         let root = self.siblings.iter().enumerate().fold(leaf, |node, (i, sibling)| {
+-            if (self.directions >> i) & 1 == 1 {
+-                pair(sibling, &node)
++            let (left, right) = if (self.directions >> i) & 1 == 0 {
++                (&node, sibling)
+             } else {
+-                pair(&node, sibling)
+-            }
++                (sibling, &node)
++            };
++            keccak256(&[&b"IMT-KECCAK-NODE1"[..], left, right].concat())
+         });
++        let tag = keccak256(&[&b"IMT-RECORD-USED1"[..], &self.input_nonce].concat());
+         Statement {
+-            y: pair(&self.x, &[Y_PAD; 32]),
+             root,
++            tag,
++            output: open(&self.output_label, &self.output_nonce),
+         }
+     }
+ }
+diff --git a/crates/vendor/leanvm-c445e3d5/parallel/src/topology.rs b/crates/vendor/leanvm-c445e3d5/parallel/src/topology.rs
+index 8e2985d..0c785fc 100644
+--- a/crates/vendor/leanvm-c445e3d5/parallel/src/topology.rs
++++ b/crates/vendor/leanvm-c445e3d5/parallel/src/topology.rs
+@@ -38,11 +38,7 @@ pub fn topology() -> Topology {
+             .and_then(|v| v.parse::<usize>().ok())
+             .filter(|&n| n > 0);
+         match requested {
+-            Some(1) => Topology { perf: 1, efficiency: 0 },
+-            Some(perf) => Topology {
+-                perf,
+-                efficiency: efficiency_cores(),
+-            },
++            Some(perf) => Topology { perf, efficiency: 0 },
+             None => default_topology(),
+         }
+     })

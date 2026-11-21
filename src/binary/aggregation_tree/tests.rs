@@ -108,6 +108,34 @@ fn ordered_statement_binds_input_tag_root_and_count() -> Result<()> {
 }
 
 #[test]
+fn ordered_root_list_uses_the_canonical_unequal_split() -> Result<()> {
+    let roots: Vec<_> = (0u8..65)
+        .map(|i| ClientPublic::membership_root([i; 32]))
+        .collect();
+    for (n, expected) in [
+        (
+            3,
+            "89af97a3dc86cb81bed1479785e31649836f971af887de4da536c49c18cba618",
+        ),
+        (
+            5,
+            "05a630efd2d90d70e1cce144d79807793480d765acae87c31d3b189805d12d17",
+        ),
+        (
+            13,
+            "4ee17b098eccaebe43deb1f1cc22ada09ae386c99fa935b66c8ae8f0d7caa92a",
+        ),
+    ] {
+        let result = TreeStatement::from_ordered_children(&roots[..n])?;
+        assert_eq!(result.count as usize, n);
+        assert_eq!(hex::encode(result.digest), expected);
+    }
+    assert!(TreeStatement::from_ordered_children(&roots[..0]).is_err());
+    assert!(TreeStatement::from_ordered_children(&roots).is_err());
+    Ok(())
+}
+
+#[test]
 fn leaf_constraints_bind_canonical_root_and_input_tag_bytes() -> Result<()> {
     let circuit = circuit(true)?;
     let public = &public(1).children[0];

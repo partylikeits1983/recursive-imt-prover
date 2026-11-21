@@ -1,0 +1,284 @@
+diff --git a/crates/leanvm_core/src/cpu/program.rs b/crates/leanvm_core/src/cpu/program.rs
+index 417c164cd..1dd3636aa 100644
+--- a/crates/leanvm_core/src/cpu/program.rs
++++ b/crates/leanvm_core/src/cpu/program.rs
+@@ -57,7 +57,7 @@ impl Program {
+     const SESSION_TAG: &'static [u8] = b"leanvm/rv64im-proof/blake2s-duplex/gf2-192/v2";
+ 
+     /// The session tag of a zero-knowledge proof: another protocol, so no challenge of one kind is one of the other.
+-    const ZK_SESSION_TAG: &'static [u8] = b"leanvm/rv64im-zk-proof/blake2s-duplex/gf2-192/v1";
++    const ZK_SESSION_TAG: &'static [u8] = b"leanvm/rv64im-zk-proof/blake2s-duplex/gf2-192/imt-eight-lanes-v1";
+ 
+     /// The cycles between two checks of a running trace against one commitment.
+     const SIZE_CHECK_PERIOD: u64 = 1 << 16;
+diff --git a/crates/leanvm_core/src/cpu/proof.rs b/crates/leanvm_core/src/cpu/proof.rs
+index d7e67cf24..96af2b188 100644
+--- a/crates/leanvm_core/src/cpu/proof.rs
++++ b/crates/leanvm_core/src/cpu/proof.rs
+@@ -32,7 +32,7 @@ impl ProofKind {
+     const fn envelope(self) -> Envelope {
+         match self {
+             Self::Plain => Envelope::new(*b"LVMP", 17),
+-            Self::ZeroKnowledge => Envelope::new(*b"LVMZ", 1),
++            Self::ZeroKnowledge => Envelope::new(*b"LVMZ", 2),
+         }
+     }
+ }
+diff --git a/crates/leanvm_core/src/rec/tree/design.rs b/crates/leanvm_core/src/rec/tree/design.rs
+index 43cb082ac..cc83f33e6 100644
+--- a/crates/leanvm_core/src/rec/tree/design.rs
++++ b/crates/leanvm_core/src/rec/tree/design.rs
+@@ -39,7 +39,7 @@ use primitives::multilinear::mle_eval_par;
+ use std::ops::Range;
+ 
+ /// The protocol half of every recursion proof's session tag.
+-const DOMAIN: &[u8] = b"leanvm-tree-16";
++const DOMAIN: &[u8] = b"leanvm-tree-imt-eight-lanes-v1";
+ 
+ /// The tier of a tree of one tier, or of a claim-set tree's small tier: the first level's.
+ pub(crate) const SMALL: usize = 0;
+@@ -307,7 +307,11 @@ impl<'p> Design<'p> {
+         for x in sizes {
+             tag.extend_from_slice(&(x as u64).to_le_bytes());
+         }
+-        tag.extend_from_slice(&[self.leaf.rate().log_inv_rate(), self.rate.log_inv_rate()]);
++        tag.extend_from_slice(&[
++            self.leaf.rate().log_inv_rate(),
++            self.rate.log_inv_rate(),
++            u8::from(self.leaf.kind() == crate::cpu::ProofKind::ZeroKnowledge),
++        ]);
+         SessionId::new(&tag)
+     }
+ 
+diff --git a/crates/leanvm_core/src/rec/tree/mod.rs b/crates/leanvm_core/src/rec/tree/mod.rs
+index 5b6d98fcf..bb8781e30 100644
+--- a/crates/leanvm_core/src/rec/tree/mod.rs
++++ b/crates/leanvm_core/src/rec/tree/mod.rs
+@@ -461,7 +461,7 @@ impl TreeProof {
+     /// The header of a tree proof's bytes: the magic `LVMT`, then the tree protocol's version.
+     ///
+     /// The version is bumped by every change to what a tree proof says.
+-    const ENVELOPE: Envelope = Envelope::new(*b"LVMT", 19);
++    const ENVELOPE: Envelope = Envelope::new(*b"LVMT", 20);
+ 
+     /// The kind of node that made the proof.
+     #[must_use]
+diff --git a/crates/pcs/src/stack.rs b/crates/pcs/src/stack.rs
+index 7c9aa926b..df2eda42b 100644
+--- a/crates/pcs/src/stack.rs
++++ b/crates/pcs/src/stack.rs
+@@ -273,7 +273,7 @@ impl CommittedStack {
+ 
+     /// The hiding commitment of a stack, which reveals nothing of it beyond the claims its openings prove.
+     ///
+-    /// The stack's last four lanes are the random group: they are filled here, uniform, from `rng`.
++    /// The stack's last eight lanes are the random group: they are filled here, uniform, from `rng`.
+     ///
+     /// - Every lane, the group's too, is padded by the configuration's coefficients, drawn from `rng`.
+     /// - The lanes before the group hold the data, then zeros up to the group.
+@@ -281,7 +281,7 @@ impl CommittedStack {
+     ///
+     /// # Panics
+     ///
+-    /// Panics on a configuration that does not pad, or a stack whose lanes are not a multiple of four, at least eight.
++    /// Panics on a configuration that does not pad, or a stack whose lanes are not a multiple of eight, at least sixteen.
+     pub fn new_hiding(stack: &mut [F64], log_n: usize, config: Config, rng: &mut impl CryptoRng) -> Self {
+         let k = config.padding();
+         assert!(k > 0, "a hiding commitment takes a configuration that pads");
+@@ -289,7 +289,7 @@ impl CommittedStack {
+         let lanes = stack.len() / lane;
+         assert!(
+             stack.len() == lanes * lane && lanes.is_multiple_of(RANDOM_LANES) && lanes >= 2 * RANDOM_LANES,
+-            "a hiding stack is whole lanes, its random group an aligned last four"
++            "a hiding stack is whole lanes, its random group an aligned last eight"
+         );
+ 
+         // The random group, then every lane's padding.
+diff --git a/crates/pcs/src/whir/config/mod.rs b/crates/pcs/src/whir/config/mod.rs
+index 9082e1143..783fbab23 100644
+--- a/crates/pcs/src/whir/config/mod.rs
++++ b/crates/pcs/src/whir/config/mod.rs
+@@ -470,7 +470,7 @@ pub const MIN_LOG_N_HIDING: usize = 20;
+ /// - One lane masks only the line `eq(r, u) * K` of each coordinate: the other two `K` dimensions of `E` would show the witness.
+ /// - Four lanes `4j..4j+4` have weights `P * {1, r_a, r_b, r_a r_b}` up to an invertible map, `P` the product over the other lane bits.
+ /// - Those span `E` over `K` unless `r_a` or `r_b` lies in `K`, or `P` is zero: probability below `2^-120`.
+-pub const RANDOM_LANES: usize = 4;
++pub const RANDOM_LANES: usize = 8;
+ 
+ /// The lanes a hiding commitment of `data_lanes` lanes of data commits.
+ ///
+diff --git a/crates/pcs/src/whir/mod.rs b/crates/pcs/src/whir/mod.rs
+index 142377145..5289df682 100644
+--- a/crates/pcs/src/whir/mod.rs
++++ b/crates/pcs/src/whir/mod.rs
+@@ -649,6 +649,18 @@ mod tests {
+             .collect()
+     }
+ 
++    #[test]
++    fn eight_lanes_span_with_two_non_base_challenges() {
++        let [a, b] = [F192::new(0, 1, 0), F192::new(1, 1, 0)];
++        let c = F192::from(F64(7));
++        let rank = |a, b, c| k_rank(&[F192::ONE, a, b, c, a * b, a * c, b * c, a * b * c]);
++
++        assert_eq!(rank(a, b, c), 3);
++        assert_eq!(rank(a, c, b), 3);
++        assert_eq!(rank(c, a, b), 3);
++        assert_eq!(rank(a, c, c), 2);
++    }
++
+     #[test]
+     fn the_random_group_hides_every_coordinate_of_the_folded_witness() {
+         // A corrected level-0 value is the folded witness's codeword at the query, a functional with coefficients in `K`.
+diff --git a/crates/zk/src/keys.rs b/crates/zk/src/keys.rs
+index 5ebd631a0..eb05a8514 100644
+--- a/crates/zk/src/keys.rs
++++ b/crates/zk/src/keys.rs
+@@ -4,8 +4,8 @@
+ //!
+ //! ```text
+ //!     lane 0      slots of E, three words each: 6 dummy operands, the mask, then the keys in the order they pad
+-//!     lanes 1-3   zero
+-//!     lanes 4-7   uniform: the hiding commitment's random group
++//!     lanes 1-7   zero
++//!     lanes 8-15   uniform: the hiding commitment's random group
+ //! ```
+ //!
+ //! Its openings hide themselves.
+diff --git a/crates/zk/src/randomness.rs b/crates/zk/src/randomness.rs
+index 8d32bf88e..640c37bf0 100644
+--- a/crates/zk/src/randomness.rs
++++ b/crates/zk/src/randomness.rs
+@@ -1,4 +1,4 @@
+-//! A zero-knowledge prover's randomness: ChaCha20 under a seed from the operating system.
++//! A zero-knowledge prover's randomness: buffered operating-system draws.
+ //!
+ //! Nothing it draws comes from the transcript.
+ //!
+@@ -6,13 +6,13 @@
+ 
+ use primitives::field::F192;
+ use rand_chacha::ChaCha20Rng;
+-use rand_core::{OsRng, RngCore, SeedableRng, TryRngCore};
++use rand_core::{CryptoRng, OsRng, RngCore, SeedableRng, TryRngCore};
+ use std::fmt::{self, Debug, Formatter};
+ 
+ /// Where a zero-knowledge prover draws its randomness.
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ pub enum Randomness {
+-    /// A fresh seed from the operating system for every proof.
++    /// Read masks directly from the operating system.
+     Os,
+     /// One fixed seed, for reproducible tests.
+     ///
+@@ -22,22 +22,12 @@ pub enum Randomness {
+ }
+ 
+ impl Randomness {
+-    /// One proof's seed.
+-    ///
+-    /// # Panics
+-    ///
+-    /// Panics if the operating system gives no randomness.
++    /// Select the source for each stream in one proof.
+     #[must_use]
+-    pub fn seed(self) -> Seed {
++    pub const fn seed(self) -> Seed {
+         match self {
+-            Self::Os => {
+-                let mut seed = [0u8; 32];
+-                OsRng
+-                    .try_fill_bytes(&mut seed)
+-                    .expect("the operating system gives randomness");
+-                Seed(seed)
+-            }
+-            Self::Fixed(seed) => Seed(seed),
++            Self::Os => Seed::Os,
++            Self::Fixed(seed) => Seed::Fixed(seed),
+         }
+     }
+ }
+@@ -52,21 +42,73 @@ impl Debug for Randomness {
+     }
+ }
+ 
+-/// One proof's secret seed, cut into an independent stream per purpose.
+-///
+-/// It is neither printed nor copied.
+-pub struct Seed([u8; 32]);
++/// The entropy source a proof was configured to use.
++pub enum Seed {
++    Os,
++    Fixed([u8; 32]),
++}
+ 
+ impl Seed {
+-    /// The stream drawn for a purpose: ChaCha20 under the seed, at the purpose's own stream number.
+-    #[must_use]
+-    pub fn stream(&self, purpose: Purpose) -> ChaCha20Rng {
+-        let mut rng = ChaCha20Rng::from_seed(self.0);
+-        rng.set_stream(purpose as u64);
+-        rng
++    pub fn stream(&self, purpose: Purpose) -> impl CryptoRng {
++        match self {
++            Self::Os => RandomStream::Os(OsStream {
++                buffer: Box::new([0; 8192]),
++                next: 8192,
++            }),
++            Self::Fixed(seed) => {
++                let mut rng = ChaCha20Rng::from_seed(*seed);
++                rng.set_stream(purpose as u64);
++                RandomStream::Fixed(Box::new(rng))
++            }
++        }
+     }
+ }
+ 
++enum RandomStream {
++    Os(OsStream),
++    Fixed(Box<ChaCha20Rng>),
++}
++
++struct OsStream {
++    buffer: Box<[u8; 8192]>,
++    next: usize,
++}
++
++impl RngCore for RandomStream {
++    fn next_u32(&mut self) -> u32 {
++        let mut bytes = [0; 4];
++        self.fill_bytes(&mut bytes);
++        u32::from_le_bytes(bytes)
++    }
++
++    fn next_u64(&mut self) -> u64 {
++        let mut bytes = [0; 8];
++        self.fill_bytes(&mut bytes);
++        u64::from_le_bytes(bytes)
++    }
++
++    fn fill_bytes(&mut self, mut out: &mut [u8]) {
++        match self {
++            Self::Fixed(rng) => rng.fill_bytes(out),
++            Self::Os(stream) => {
++                while !out.is_empty() {
++                    if stream.next == stream.buffer.len() {
++                        OsRng.try_fill_bytes(stream.buffer.as_mut_slice()).expect("OS entropy");
++                        stream.next = 0;
++                    }
++                    let take = out.len().min(stream.buffer.len() - stream.next);
++                    let (prefix, rest) = out.split_at_mut(take);
++                    prefix.copy_from_slice(&stream.buffer[stream.next..stream.next + take]);
++                    stream.next += take;
++                    out = rest;
++                }
++            }
++        }
++    }
++}
++
++impl CryptoRng for RandomStream {}
++
+ /// What a stream of a proof's randomness is drawn for.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Purpose {

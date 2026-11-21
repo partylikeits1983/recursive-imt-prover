@@ -31,10 +31,12 @@ parent.digest = Keccak256(
 parent.count = left.count + right.count
 ```
 
-Tags are ASCII without a terminator. Merges constrain equal power-of-two counts,
+Tags are ASCII without a terminator. The custom circuit constrains equal power-of-two child counts,
 each at most 32. Doubling uses a binary-coordinate shift, not field addition.
 Final verification rehashes the complete ordered `(root, input_tag, output_commitment)` vector.
 Roots may differ and repeated statements are permitted.
+
+The leanVM CLI also supports uneven batches of up to 64 clients. A parent with `n` clients splits at the greatest power of two strictly below `n`. Each real client occurs once in the schedule, which uses exactly `n − 1` merges. The variable-count guest verifies the two child digests and counts in that order. [Guest](../adapters/leanvm/recursion/imt_counts.py) · [Schedule](../src/bin/tree-demo/schedule.rs)
 
 Two instances of one verifier template authenticate the two input proofs. Each
 instance computes the parent using its own authenticated digest and a private

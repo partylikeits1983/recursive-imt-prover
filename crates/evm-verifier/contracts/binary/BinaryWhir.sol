@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {BinaryTerminalProfile as P} from "./BinaryTerminalProfile.sol";
+import {BinaryTerminalProfile as P} from "imt-binary-profile/BinaryTerminalProfile.sol";
 import {BinaryTerminalTranscript as T} from "./BinaryTerminalTranscript.sol";
 import {BinaryTerminalMerkle as M} from "./BinaryTerminalMerkle.sol";
 import {BinaryExtension as E} from "./BinaryExtension.sol";

@@ -8,7 +8,7 @@ use std::{
 use anyhow::Result;
 use clap::builder::styling::{AnsiColor, Style};
 
-use super::resources::ProcessPeaks;
+const DEFAULT_PEAKS: &str = "Peak RAM — · Peak CPU —";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Node {
@@ -42,9 +42,22 @@ struct ProgressState {
 }
 
 impl TreeProgress {
-    pub fn new(leaves: usize) -> Self {
-        let rows: Vec<_> = (0..=leaves.ilog2())
-            .map(|level| vec![Node::Waiting; leaves >> level])
+    pub fn new(leaves: usize, repeat_incomplete: bool) -> Self {
+        let capacity = if repeat_incomplete {
+            leaves.max(2)
+        } else {
+            leaves
+        };
+        let rows: Vec<_> = (0..=capacity.next_power_of_two().ilog2())
+            .map(|level| {
+                let span = 1 << level;
+                let count = if repeat_incomplete {
+                    leaves.div_ceil(span)
+                } else {
+                    leaves / span + usize::from(leaves % span > span / 2)
+                };
+                vec![Node::Waiting; count]
+            })
             .collect();
         let columns = env::var("COLUMNS")
             .ok()
@@ -56,7 +69,7 @@ impl TreeProgress {
         Self {
             state: Mutex::new(ProgressState {
                 rows,
-                peak_line: ProcessPeaks::default().status_line(),
+                peak_line: DEFAULT_PEAKS.into(),
                 visible: false,
             }),
             interactive,
@@ -83,11 +96,10 @@ impl TreeProgress {
         }
     }
 
-    pub fn update_peaks(&self, peaks: ProcessPeaks) {
+    pub fn update_peaks(&self, peak_line: String) {
         if !self.interactive {
             return;
         }
-        let peak_line = peaks.status_line();
         let mut state = self.state.lock().unwrap();
         if state.peak_line == peak_line {
             return;
@@ -104,18 +116,18 @@ impl TreeProgress {
         index: usize,
         prove: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        self.update(level, index, Node::Proving);
+        self.start_node(level, index);
         let result = prove();
-        self.update(
-            level,
-            index,
-            if result.is_ok() {
-                Node::Done
-            } else {
-                Node::Failed
-            },
-        );
+        self.end_node(level, index, result.is_ok());
         result
+    }
+
+    pub fn start_node(&self, level: usize, index: usize) {
+        self.update(level, index, Node::Proving);
+    }
+
+    pub fn end_node(&self, level: usize, index: usize, ok: bool) {
+        self.update(level, index, if ok { Node::Done } else { Node::Failed });
     }
 
     fn update(&self, level: usize, index: usize, node: Node) {
@@ -154,10 +166,10 @@ impl TreeProgress {
         }
     }
 
-    pub fn finish(&self, peaks: ProcessPeaks) {
+    pub fn finish(&self, peak_line: String) {
         let mut state = self.state.lock().unwrap();
         if self.interactive {
-            state.peak_line = peaks.status_line();
+            state.peak_line = peak_line;
             self.redraw(&state, "Root verified");
             state.visible = false;
         } else {
@@ -192,9 +204,11 @@ fn label(level: usize, levels: usize) -> String {
 fn position(leaves: usize, level: usize, index: usize) -> usize {
     // Keep a 64-leaf tree within 80 terminal columns. Smaller trees have
     // room to center a parent glyph between its two children.
-    let spacing = if leaves == 64 { 1 } else { 2 };
+    let spacing = if leaves > 32 { 1 } else { 2 };
     let span = 1 << level;
-    index * span * spacing + (span - 1) * spacing / 2
+    let start = index * span;
+    let width = span.min(leaves - start);
+    start * spacing + (width - 1) * spacing / 2
 }
 
 fn circuit_style(level: usize, color: bool) -> Style {
@@ -232,10 +246,15 @@ fn tree(rows: &[Vec<Node>], color: bool) -> String {
     let mut lines = Vec::new();
     for level in 0..rows.len() {
         if level > 0 {
-            let mut edges = vec![' '; position(leaves, level - 1, rows[level - 1].len() - 1) + 1];
+            let mut edges = vec![' '; position(leaves, 0, leaves - 1) + 1];
             for i in 0..rows[level].len() {
                 let left = position(leaves, level - 1, 2 * i);
-                let right = position(leaves, level - 1, 2 * i + 1);
+                let right_index = 2 * i + 1;
+                if right_index << (level - 1) >= leaves {
+                    edges[left] = '│';
+                    continue;
+                }
+                let right = position(leaves, level - 1, right_index);
                 edges[left] = '└';
                 edges[left + 1..right].fill('─');
                 edges[right] = '┘';
@@ -249,7 +268,7 @@ fn tree(rows: &[Vec<Node>], color: bool) -> String {
             lines.push(format!(
                 "{:15}{}",
                 "",
-                edges.into_iter().collect::<String>()
+                edges.into_iter().collect::<String>().trim_end()
             ));
         }
         lines.push(row(rows, level, color));
@@ -286,13 +305,37 @@ mod tests {
 
     #[test]
     fn all_supported_sizes_fit_eighty_columns() {
-        for depth in 2..=6 {
-            let rows: Vec<_> = (0..=depth)
-                .map(|i| vec![Node::Waiting; 1 << (depth - i)])
-                .collect();
-            let diagram = tree(&rows, false);
+        for leaves in 1usize..=64 {
+            let depth = leaves.next_power_of_two().ilog2() as usize;
+            let display = TreeProgress::new(leaves, false);
+            let state = display.state.lock().unwrap();
+            let diagram = tree(&state.rows, false);
+            assert_eq!(
+                state.rows.iter().map(Vec::len).sum::<usize>(),
+                2 * leaves - 1
+            );
             assert!(diagram.lines().all(|line| line.chars().count() <= 80));
             assert_eq!(diagram.lines().count(), 2 * depth + 1);
+        }
+    }
+
+    #[test]
+    fn repeated_subtrees_show_every_proof_without_extra_client_glyphs() {
+        for leaves in 1usize..=64 {
+            let display = TreeProgress::new(leaves, true);
+            let state = display.state.lock().unwrap();
+            let expected: Vec<_> = (0..=leaves.max(2).next_power_of_two().ilog2())
+                .map(|level| leaves.div_ceil(1 << level))
+                .collect();
+            assert_eq!(
+                state.rows.iter().map(Vec::len).collect::<Vec<_>>(),
+                expected
+            );
+            let diagram = tree(&state.rows, false);
+            assert!(diagram.lines().all(|line| line.chars().count() <= 80));
+            if !leaves.is_power_of_two() || leaves == 1 {
+                assert!(diagram.contains('│'));
+            }
         }
     }
 
@@ -314,7 +357,7 @@ mod tests {
 
     #[test]
     fn sibling_progress_follows_completion_order() {
-        let display = TreeProgress::new(4);
+        let display = TreeProgress::new(4, false);
         display.show("Proving child proofs");
         let barrier = Barrier::new(2);
         thread::scope(|scope| {

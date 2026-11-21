@@ -12,7 +12,8 @@ use super::{
 pub type F = Poly64;
 pub const PUBLIC_BYTES: usize = 96;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClientWitness {
     pub input_label: Hash,
     pub input_nonce: Hash,

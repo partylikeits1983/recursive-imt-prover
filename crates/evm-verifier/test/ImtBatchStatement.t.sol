@@ -4,6 +4,26 @@ pragma solidity ^0.8.28;
 import {ImtBatchStatement} from "../contracts/ImtBatchStatement.sol";
 
 contract ImtBatchStatementTest {
+    function digestRoots(bytes32[] calldata roots) external pure returns (bytes32) {
+        return ImtBatchStatement.digestRoots(roots);
+    }
+
+    function testUnevenRootListsBindEveryEntryAndTheCount() external view {
+        bytes32[] memory roots = new bytes32[](13);
+        for (uint256 i; i < roots.length; ++i) roots[i] = bytes32(type(uint256).max / 255 * i);
+        bytes32 expected = 0x4ee17b098eccaebe43deb1f1cc22ada09ae386c99fa935b66c8ae8f0d7caa92a;
+        require(this.digestRoots(roots) == expected);
+        for (uint256 i; i < roots.length; ++i) {
+            roots[i] ^= bytes32(uint256(1));
+            require(this.digestRoots(roots) != expected);
+            roots[i] ^= bytes32(uint256(1));
+        }
+        bytes32[] memory repeated = new bytes32[](14);
+        for (uint256 i; i < roots.length; ++i) repeated[i] = roots[i];
+        repeated[13] = roots[12];
+        require(this.digestRoots(repeated) != expected);
+    }
+
     function digest64(bytes calldata records) external pure returns (bytes32) {
         return ImtBatchStatement.digest64(records);
     }
@@ -31,6 +51,17 @@ contract ImtBatchStatementTest {
         assertWrongLength(63 * 96);
         assertWrongLength(64 * 96 - 1);
         assertWrongLength(64 * 96 + 1);
+    }
+
+    function testRejectsInvalidRootCounts() external view {
+        for (uint256 i; i < 2; ++i) {
+            uint256 count = i * 65;
+            try this.digestRoots(new bytes32[](count)) returns (bytes32) {
+                revert("accepted invalid root count");
+            } catch (bytes memory reason) {
+                require(keccak256(reason) == keccak256(abi.encodeWithSelector(ImtBatchStatement.InvalidRootCount.selector, count)));
+            }
+        }
     }
 
     function assertWrongLength(uint256 length) private view {

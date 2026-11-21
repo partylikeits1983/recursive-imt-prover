@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {BinaryTerminalProfile as P} from "./BinaryTerminalProfile.sol";
+import {BinaryTerminalProfile as P} from "imt-binary-profile/BinaryTerminalProfile.sol";
 import {BinaryTerminalTranscript as T} from "./BinaryTerminalTranscript.sol";
 import {BinaryTerminalMerkle as M} from "./BinaryTerminalMerkle.sol";
 
@@ -16,11 +16,14 @@ contract BinaryTerminalOpenings {
     BinaryStackBasis private immutable STACK_BASIS = new BinaryStackBasis();
 
     function frame(bytes32 digest, uint8 count, bytes16 deferredValue, bytes calldata proof)
-        private
+        internal
         pure
         returns (bytes calldata stream, bytes32[] memory challenges, uint256 offset, bytes32 publicInput)
     {
-        if (count != P.COUNT || bytes8(proof[:8]) != bytes8(uint64(P.POINT_LOG) << 56)) revert T.WrongShape();
+        // A zero COUNT marks a variable-count recursive program. The actual
+        // count is always part of the public input hashed into the transcript.
+        if (count == 0 || count > 64 || (P.COUNT != 0 && count != P.COUNT)
+            || bytes8(proof[:8]) != bytes8(uint64(P.POINT_LOG) << 56)) revert T.WrongShape();
         uint256 streamStart = 8 + uint256(P.POINT_LOG) * 16 + 4;
         if (T.u32le(proof, streamStart - 4) != P.SCALARS) revert T.WrongShape();
         publicInput = keccak256(
@@ -57,7 +60,6 @@ contract BinaryTerminalOpenings {
         uint128 basis,
         bytes calldata proof
     ) external pure returns (bool) {
-        if (roots.length != P.COUNT) revert T.WrongShape();
         return checkWhir(ImtBatchStatement.digestRoots(roots), uint8(roots.length), deferredValue, target, basis, proof);
     }
 
@@ -69,9 +71,8 @@ contract BinaryTerminalOpenings {
         uint128 basis,
         bytes calldata proof
     ) external pure returns (bool) {
-        if (roots.length != P.COUNT) revert T.WrongShape();
         (bytes calldata stream, bytes32[] memory hashes, uint256 offset, bytes32 publicInput) =
-            frame(ImtBatchStatement.digestRoots(roots), P.COUNT, deferredValue, proof);
+            frame(ImtBatchStatement.digestRoots(roots), uint8(roots.length), deferredValue, proof);
         uint256 target = BinaryStackTarget.derive(publicInput, stream, hashes);
         if (BinaryWhir.verify(proof, stream, hashes, offset, target, basis) != proof.length) revert T.WrongShape();
         return true;
@@ -84,9 +85,18 @@ contract BinaryTerminalOpenings {
         view
         returns (bool)
     {
-        if (roots.length != P.COUNT) revert T.WrongShape();
         (bytes calldata stream, bytes32[] memory hashes, uint256 offset, bytes32 publicInput) =
-            frame(ImtBatchStatement.digestRoots(roots), P.COUNT, deferredValue, proof);
+            frame(ImtBatchStatement.digestRoots(roots), uint8(roots.length), deferredValue, proof);
+        return checkStackFrame(proof, stream, hashes, offset, publicInput);
+    }
+
+    function checkStackFrame(
+        bytes calldata proof,
+        bytes calldata stream,
+        bytes32[] memory hashes,
+        uint256 offset,
+        bytes32 publicInput
+    ) internal view returns (bool) {
         uint256 target = BinaryStackTarget.derive(publicInput, stream, hashes);
         if (BinaryWhir.verify(proof, stream, hashes, offset, target, STACK_BASIS.derive(hashes)) != proof.length) {
             revert T.WrongShape();

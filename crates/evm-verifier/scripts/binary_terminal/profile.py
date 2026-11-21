@@ -13,9 +13,12 @@ else:
 
 BENCHMARK_PROGRAM = "d3b8643b2ab18eaaf550327bd359080272c9d893615939039134780d419621a5"
 MASKED_PROGRAM = "7158a6b4e17788f1b6a6fef2f16b29ec914155515fa030d55de9531b4d1c5507"
+MASKED_VARIABLE_PROGRAM = "9559c0020e65bfb9225a4942e94f2e1bcaff9139c608968edef1c86e8a28c2ff"
 
 
 def artifact_directory(program, rate):
+    if program == MASKED_VARIABLE_PROGRAM and rate == 5:
+        return "out-binary-masked-variable"
     if program == MASKED_PROGRAM and rate == 5:
         return "out-binary-masked"
     if program == BENCHMARK_PROGRAM and rate in (4, 5):
@@ -71,10 +74,24 @@ def basis_geometry(points, samples, stack_log):
                 selector_program=runs.hex(), selectors=(max(selectors) | 1) + 1)
 
 
-def profile(trace, bundle):
+def profile(trace, bundle, *, include_execution=True):
     point = int.from_bytes(bundle[33:41], "little")
     vm = bundle[41 + 16 * point :]
+    saved, tape, phases, samples = opening_schedule(trace, vm)
+    if phases[0]["cap"] != 8:
+        raise ValueError("unexpected execution commitment offset")
     scalars = int.from_bytes(vm[:4], "little")
+    header = [int.from_bytes(vm[4 + 16*i:20 + 16*i], "little") for i in range(8)]
+    if include_execution and "PROFILE cpu_tables " in trace:
+        saved["tables"] = compile_tables(trace, samples, [(n - 1).bit_length() for n in header[1:-1]])
+    return saved, tape, phases, header, scalars, point
+
+
+def opening_schedule(trace, vm):
+    """Read an upstream Proof::to_bytes() stream and its verified WHIR trace."""
+    scalars = int.from_bytes(vm[:4], "little")
+    if len(vm) < 4 or not 0 < scalars <= (len(vm) - 4) // 16:
+        raise ValueError("invalid scalar stream length")
     stream = vm[4 : 4 + 16 * scalars]
     phases = []
     tape = bytearray()
@@ -151,8 +168,12 @@ def profile(trace, bundle):
                 ground = False
                 samples.append((len(tape) - 1, offset, args[0] | (args[1] << 64)))
     assert not ground and consumed == scalars and pending == 0
-    if basis_points:
+    saved["sample_steps"] = [step for step, _, _ in samples]
+    if any(role == "ring" for role, _, _ in basis_points):
         saved.update(basis_geometry(basis_points, samples, 24))
+    elif basis_points:
+        # A plain fixed-table opening has only ordinary equality claims.
+        saved["ood_point"] = basis_points[0][2]
     if target_ranges:
         for k in ("public_target", "map_target"):
             index, offset = saved[k]
@@ -177,13 +198,9 @@ def profile(trace, bundle):
         ids = [(samples[q + i // per][2] >> (i % per * depth)) & ((1 << depth) - 1) for i in range(count)]
         assert ids == phase["positions"]
         phase["query_hash"] = first
-    assert phases[0]["cap"] == 8
     for a, b in zip(phases, phases[1:]):
         assert a["after_folds"] == b["cap"]
-    header = [int.from_bytes(stream[16 * i : 16 * i + 16], "little") for i in range(8)]
-    if "PROFILE cpu_tables " in trace:
-        saved["tables"] = compile_tables(trace, samples, [(n - 1).bit_length() for n in header[1:-1]])
-    return saved, tape, phases, header, scalars, point
+    return saved, tape, phases, samples
 
 
 def source(trace, bundle):
@@ -194,7 +211,10 @@ def source(trace, bundle):
     assert [p["folds"] for p in phases] == [initial, 4, 4, 4, 4]
     heights = [(x - 1).bit_length() for x in h[1:-1]]
     count = bundle[32]
-    if saved["iv"] == MASKED_PROGRAM:
+    if saved["iv"] == MASKED_VARIABLE_PROGRAM:
+        assert 2 <= count <= 64 and point == 25
+        count = 0  # This program constrains the split at every merge; frame() binds the actual count.
+    elif saved["iv"] == MASKED_PROGRAM:
         assert (count, point, heights) == (2, 25, [17, 18, 16, 17, 14, 14])
     else:
         assert (count, point, heights) == (64, 23, [17, 18, 16, 17, 15, 14])

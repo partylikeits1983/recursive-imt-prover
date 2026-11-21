@@ -25,14 +25,43 @@ const PROGRAM: &str = "d3b8643b2ab18eaaf550327bd359080272c9d893615939039134780d4
 
 pub(super) const MASKED_PROTOCOL: &str = "imt-leanvm-masked-preimage-recursion-v1";
 const MASKED_PROGRAM: &str = "7158a6b4e17788f1b6a6fef2f16b29ec914155515fa030d55de9531b4d1c5507";
-fn key(masked: bool) -> &'static str {
-    if masked { MASKED_PROGRAM } else { PROGRAM }
+pub(super) const VARIABLE_PROTOCOL: &str = "imt-leanvm-preimage-recursion-v2";
+pub(super) const MASKED_VARIABLE_PROTOCOL: &str = "imt-leanvm-masked-preimage-recursion-v2";
+
+struct Profile {
+    protocol: &'static str,
+    key: &'static str,
+    variable: bool,
 }
-fn protocol(masked: bool) -> &'static str {
-    if masked { MASKED_PROTOCOL } else { PROTOCOL }
-}
-fn authority(masked: bool) -> Value {
-    json!({"protocol": protocol(masked), "program": key(masked)})
+
+impl Profile {
+    fn new(masked: bool, variable: bool) -> Self {
+        let (protocol, key) = match (masked, variable) {
+            (false, false) => (PROTOCOL, PROGRAM),
+            (true, false) => (MASKED_PROTOCOL, MASKED_PROGRAM),
+            (false, true) => (
+                VARIABLE_PROTOCOL,
+                "d0d48cf963eef87ae061fe9b19d8bc2f12c18c5e149a0ca211a6b1eabf317f85",
+            ),
+            (true, true) => (
+                MASKED_VARIABLE_PROTOCOL,
+                "9559c0020e65bfb9225a4942e94f2e1bcaff9139c608968edef1c86e8a28c2ff",
+            ),
+        };
+        Self {
+            protocol,
+            key,
+            variable,
+        }
+    }
+
+    fn authority(&self, compact: bool) -> Value {
+        let mut value = json!({"protocol": self.protocol, "program": self.key});
+        if compact {
+            value["transcript"] = json!("terminal-keccak-v1");
+        }
+        value
+    }
 }
 
 fn masked_adapter(repo: &Path) -> Result<PathBuf> {
@@ -56,11 +85,14 @@ fn masked_adapter(repo: &Path) -> Result<PathBuf> {
     Ok(repo.join("target/release/imt-leanvm-masked-client"))
 }
 
-fn binary(adapter: Option<&Path>) -> Result<PathBuf> {
+fn binary(adapter: Option<&Path>, profile: &Profile) -> Result<PathBuf> {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     let source = tempfile::tempdir()?;
     let guest = source.path().join("masked.py");
     let mut args = Vec::new();
+    if profile.variable {
+        args.push(Path::new("--variable-count"));
+    }
     if let Some(adapter) = adapter {
         ensure!(
             Command::new(adapter)
@@ -124,7 +156,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(bin: &Path, directory: &Path, threads: usize, masked: bool) -> Result<Self> {
+    fn new(bin: &Path, directory: &Path, threads: usize, profile: &Profile) -> Result<Self> {
         let mut child = Command::new(bin)
             .arg("worker")
             .env("IMT_THREADS", threads.to_string())
@@ -142,14 +174,26 @@ impl Worker {
         let mut line = String::new();
         worker.output.read_line(&mut line)?;
         ensure!(
-            line.trim() == format!("ready {}", key(masked)),
+            line.trim() == format!("ready {}", profile.key),
             "unexpected LeanVM guest identity"
         );
         Ok(worker)
     }
 
-    fn prove(&mut self, node: schedule::Node, expected: &TreeStatement) -> Result<Measurement> {
-        writeln!(self.input, "{} {}", node.level, node.index)?;
+    fn prove(
+        &mut self,
+        node: schedule::Node,
+        expected: &TreeStatement,
+        compact: bool,
+    ) -> Result<Measurement> {
+        writeln!(
+            self.input,
+            "{} {} {}{}",
+            node.level,
+            node.index,
+            expected.count,
+            if compact { " terminal" } else { "" }
+        )?;
         self.input.flush()?;
         let mut line = String::new();
         ensure!(
@@ -187,9 +231,15 @@ struct Measurement {
     verify_ms: f64,
 }
 
-fn verify(bin: &Path, directory: &Path, statement: &TreeStatement, threads: usize) -> Result<()> {
+fn verify(
+    bin: &Path,
+    directory: &Path,
+    statement: &TreeStatement,
+    threads: usize,
+    compact: bool,
+) -> Result<()> {
     let output = Command::new(bin)
-        .arg("verify")
+        .arg(if compact { "verify-terminal" } else { "verify" })
         .arg(directory.join("root.imt"))
         .arg(hex::encode(statement.digest))
         .arg(statement.count.to_string())
@@ -210,21 +260,35 @@ pub(super) fn verify_saved(args: &Args, masked: bool) -> Result<()> {
         .trusted
         .clone()
         .unwrap_or_else(|| dir.join("trusted.json"));
+    let trust: Value = read_json(&trust)?;
+    let compact = trust.get("transcript").is_some();
     ensure!(
-        read_json::<Value>(&trust)? == authority(masked),
-        "unexpected LeanVM verifier authority"
+        !args.compact_root || compact,
+        "expected a compact terminal verifier"
     );
+    let profile = [Profile::new(masked, false), Profile::new(masked, true)]
+        .into_iter()
+        .find(|p| p.authority(compact) == trust)
+        .context("unexpected LeanVM verifier authority")?;
     let statement = match &args.expected_statement {
         Some(statement) => statement.clone(),
-        None => TreeStatement::from_public(&read_json(&dir.join("statement.json"))?)?,
+        None => TreeStatement::from_ordered_children(
+            &read_json::<AggregatePublic>(&dir.join("statement.json"))?.children,
+        )?,
     };
     let adapter = masked
         .then(|| masked_adapter(Path::new(env!("CARGO_MANIFEST_DIR"))))
         .transpose()?;
-    verify(&binary(adapter.as_deref())?, dir, &statement, args.threads)?;
+    verify(
+        &binary(adapter.as_deref(), &profile)?,
+        dir,
+        &statement,
+        args.threads,
+        compact,
+    )?;
     println!(
         "{}",
-        json!({"verified": true, "protocol": protocol(masked), "statement": hex::encode(statement.bytes()), "children": statement.count})
+        json!({"verified": true, "protocol": profile.protocol, "statement": hex::encode(statement.bytes()), "children": statement.count})
     );
     Ok(())
 }
@@ -238,7 +302,8 @@ pub(super) fn run(
     let adapter = masked
         .then(|| masked_adapter(Path::new(env!("CARGO_MANIFEST_DIR"))))
         .transpose()?;
-    let bin = binary(adapter.as_deref())?;
+    let profile = Profile::new(masked, !args.batch_size.is_power_of_two());
+    let bin = binary(adapter.as_deref(), &profile)?;
     let out = scratch.path();
     let jobs_dir = tempfile::Builder::new().prefix("nodes-").tempdir_in(out)?;
     let limits = args.proof_limits();
@@ -252,25 +317,24 @@ pub(super) fn run(
         .into_par_iter()
         .map(|i| {
             let threads = args.threads / slots + usize::from(i < args.threads % slots);
-            Worker::new(&bin, jobs_dir.path(), threads, masked)
+            Worker::new(&bin, jobs_dir.path(), threads, &profile)
         })
         .collect::<Result<_>>()?;
     if args.setup_only {
         println!(
             "{}",
-            json!({"setup_only": true, "authority": authority(masked)})
+            json!({"setup_only": true, "authority": profile.authority(false)})
         );
         return Ok(());
     }
     let prep = Instant::now();
     let public = if let Some(adapter) = &adapter {
         let temp = tempfile::tempdir_in(out)?;
-        let generated = temp.path().join("clients");
         let dir = if let Some(path) = &args.from_children {
-            path
+            path.as_path()
         } else {
-            super::prepare_children(args, &generated)?;
-            &generated
+            super::prove_children_into(args, temp.path())?;
+            temp.path()
         };
         let public: AggregatePublic = read_json(&dir.join("statement.json"))?;
         ensure!(
@@ -296,12 +360,14 @@ pub(super) fn run(
         fixtures(args.batch_size, jobs_dir.path())?
     };
     let prep_ms = prep.elapsed().as_secs_f64() * 1000.;
-    let expected = TreeStatement::from_public(&public)?;
+    let expected = TreeStatement::from_ordered_children(&public.children)?;
     let leaves = public.children.iter().map(TreeStatement::leaf).collect();
-    let progress = Arc::new(TreeProgress::new(args.batch_size));
+    let progress = Arc::new(TreeProgress::new(args.batch_size, false));
     let display = Arc::clone(&progress);
     let pids = idle.iter().map(|w| w.child.id()).collect::<Vec<_>>();
-    let monitor = ProcessMonitor::workers(&pids, move |peaks| display.update_peaks(peaks));
+    let monitor = ProcessMonitor::workers(&pids, move |peaks| {
+        display.update_peaks(peaks.status_line());
+    });
     let workers = Mutex::new(idle);
     progress.show(if masked {
         "Verifying masked client proofs in LeanVM"
@@ -318,7 +384,7 @@ pub(super) fn run(
             let statement = match input {
                 Input::Leaf(statement) => statement,
                 Input::Pair([left, right]) => {
-                    TreeStatement::merge(&left.statement, &right.statement)?
+                    TreeStatement::merge_ordered(&left.statement, &right.statement)?
                 }
             };
             let mut worker = workers
@@ -326,7 +392,10 @@ pub(super) fn run(
                 .unwrap()
                 .pop()
                 .context("worker pool exhausted")?;
-            let result = progress.track(node.level, node.index, || worker.prove(node, &statement));
+            let compact = args.compact_root && usize::from(statement.count) == args.batch_size;
+            let result = progress.track(node.level, node.index, || {
+                worker.prove(node, &statement, compact)
+            });
             workers.lock().unwrap().push(worker);
             result
         },
@@ -346,24 +415,26 @@ pub(super) fn run(
         "root differs from the ordered client statements"
     );
     fs::rename(
-        jobs_dir
-            .path()
-            .join(format!("{}-0.imt", args.batch_size.ilog2())),
+        jobs_dir.path().join(format!(
+            "{}-0.imt",
+            args.batch_size.next_power_of_two().ilog2()
+        )),
         out.join("root.imt"),
     )?;
     drop(jobs_dir);
-    verify(&bin, out, &expected, args.threads)?;
-    progress.finish(peaks);
+    verify(&bin, out, &expected, args.threads, args.compact_root)?;
+    progress.finish(peaks.status_line());
     let mut report = json!({
-        "protocol": protocol(masked), "client_privacy": if masked {"experimental statistical masking"}else{"non-hiding"}, "client_preparation_ms":prep_ms, "batch_size": args.batch_size, "depth": IMT_DEPTH,
+        "protocol": profile.protocol, "client_privacy": if masked {"experimental statistical masking"}else{"non-hiding"}, "client_preparation_ms":prep_ms, "batch_size": args.batch_size, "depth": IMT_DEPTH,
         "jobs": slots, "threads": args.threads, "leaf_rate": "1/4", "merge_rate": "1/2",
         "merge_count": args.batch_size - 1, "wall_ms": wall.as_secs_f64()*1000., "sum_leaf_prove_ms": leaf_ms,
+        "compact_root": args.compact_root, "root_log_inverse_rate": if args.compact_root {5} else if args.batch_size == 1 {2} else {1},
         "sum_merge_prove_ms": merge_ms, "root_prove_ms": root.prove_ms, "root_proof_bytes": root.bytes,
         "root_verify_ms": root.verify_ms, "statement": hex::encode(expected.bytes()), "fresh_verifier": {"verified": true},
     });
     peaks.record(&mut report);
     eprintln!(
-        "{} client proofs and {} merges in {:.2} s · final merge {:.0} ms",
+        "{} client proofs and {} merges in {:.2} s · root proving {:.0} ms",
         args.batch_size,
         args.batch_size - 1,
         wall.as_secs_f64(),
@@ -374,7 +445,10 @@ pub(super) fn run(
         root.bytes, root.verify_ms, expected.count
     );
     if let Some(path) = destination {
-        write_json(&out.join("trusted.json"), &authority(masked))?;
+        write_json(
+            &out.join("trusted.json"),
+            &profile.authority(args.compact_root),
+        )?;
         write_json(&out.join("statement.json"), &public)?;
         write_json(&out.join("report.json"), &report)?;
         fs::rename(out, path)?;
