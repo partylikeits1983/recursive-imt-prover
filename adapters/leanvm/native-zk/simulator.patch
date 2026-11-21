@@ -1,0 +1,350 @@
+diff --git a/crates/leanvm_core/src/cpu/program.rs b/crates/leanvm_core/src/cpu/program.rs
+index f1212a612..f71a4f07f 100644
+--- a/crates/leanvm_core/src/cpu/program.rs
++++ b/crates/leanvm_core/src/cpu/program.rs
+@@ -222,6 +222,22 @@ impl Program {
+         })
+     }
+ 
++    /// Simulation experiment: the public fixture supplies only the instruction shape.
++    pub fn model_leaf(&self, dummy: &[u64], public: Output, rate: Rate) -> Result<Proof, ProveError> {
++        let exec = self.execute(dummy)?;
++        let witness = Witness::build(self, &exec, ProofKind::ZeroKnowledge);
++        let dummy_output = Output::new(exec.output);
++        Ok(zero_knowledge::run(
++            self,
++            witness,
++            dummy_output,
++            public,
++            rate,
++            &zk::Randomness::Os.seed(),
++            true,
++        ))
++    }
++
+     /// Prove a finished run, which a test may have forged, as `prover` proves.
+     pub(super) fn prove_execution(&self, exec: &Execution, prover: &Prover) -> (Proof, Stats) {
+         let w = info_span!("Build witness").in_scope(|| Witness::build(self, exec, prover.kind()));
+diff --git a/crates/leanvm_core/src/cpu/zero_knowledge.rs b/crates/leanvm_core/src/cpu/zero_knowledge.rs
+index 5f709cf00..aa60225ea 100644
+--- a/crates/leanvm_core/src/cpu/zero_knowledge.rs
++++ b/crates/leanvm_core/src/cpu/zero_knowledge.rs
+@@ -57,7 +57,19 @@ const FREE_CLOCK_BITS: Range<usize> = Clock::SLOT_BITS as usize..Clock::LIVE_BIT
+ /// # Panics
+ ///
+ /// Panics if the witness's bus does not balance, or if the outer proof outgrows the key commitment.
+-pub(super) fn prove(program: &Program, mut w: Witness, output: Output, rate: Rate, seed: &Seed) -> Proof {
++pub(super) fn prove(program: &Program, w: Witness, output: Output, rate: Rate, seed: &Seed) -> Proof {
++    run(program, w, output, output, rate, seed, false)
++}
++
++pub(super) fn run(
++    program: &Program,
++    mut w: Witness,
++    dummy_output: Output,
++    output: Output,
++    rate: Rate,
++    seed: &Seed,
++    simulate: bool,
++) -> Proof {
+     let mut ps = ProverState::new(&program.zk_session(), output.words());
+     Announcement::write_shape(&w.layout.taus, rate, &mut ps);
+ 
+@@ -72,7 +84,8 @@ pub(super) fn prove(program: &Program, mut w: Witness, output: Output, rate: Rat
+         )
+         .expect("the witness matches its layout")
+     });
+-    let keys = info_span!("Commit keys").in_scope(|| Keys::commit(&mut ps, rate.log_inv_rate().into(), seed));
++    let keys =
++        info_span!("Commit keys").in_scope(|| Keys::initial(&mut ps, rate.log_inv_rate().into(), seed, simulate));
+ 
+     // The plain proof, every scalar padded until the opening reveals its claim after its lane fold.
+     ps.set_keys(keys.keys().to_vec());
+@@ -80,7 +93,7 @@ pub(super) fn prove(program: &Program, mut w: Witness, output: Output, rate: Rat
+     for bit in FREE_CLOCK_BITS {
+         ps.prover_message(&F192::from(F64(w.ts_final >> bit & 1)));
+     }
+-    let (slots, rings) = program.prove_reductions(&mut ps, &mut w, output);
++    let (slots, rings) = program.prove_reductions(&mut ps, &mut w, dummy_output);
+     info_span!("PCS open").in_scope(|| {
+         committed
+             .open(&mut ps, &w.q, &slots, &rings)
+diff --git a/crates/pcs/src/merkle.rs b/crates/pcs/src/merkle.rs
+index e9341af3c..9b1c98ab8 100644
+--- a/crates/pcs/src/merkle.rs
++++ b/crates/pcs/src/merkle.rs
+@@ -351,6 +351,9 @@ impl Nodes {
+         for j in level..level + height {
+             // SAFETY: level `j` of the subtree is initialized, and level `j + 1` is ours to write.
+             let (children, parents) = unsafe { (self.level_mut(j, first, n), self.level_mut(j + 1, first / 2, n / 2)) };
++            if self.width(j) == 2 {
++                primitives::hash::model::before_tree_root(digests_as_bytes(children));
++            }
+             hash_many::<{ 2 * OUT_LEN }>(digests_as_bytes(children), digests_as_bytes(parents));
+             (first, n) = (first / 2, n / 2);
+         }
+diff --git a/crates/pcs/src/stack.rs b/crates/pcs/src/stack.rs
+index 135e869ba..e32ede86c 100644
+--- a/crates/pcs/src/stack.rs
++++ b/crates/pcs/src/stack.rs
+@@ -421,6 +421,22 @@ impl<R: Copy> StackCommitment<R> {
+     ) -> Result<(), WhirError> {
+         let committed = self.n_lanes << (self.log_n - self.config.initial_k());
+         statement.check(self.log_n, committed)?;
++        for claim in statement.points {
++            let point = match claim {
++                StackClaim::Point { low_point, .. } => low_point,
++                StackClaim::Strided { point, .. } => point,
++            };
++            for &x in point {
++                v.check_public_coordinate(x);
++            }
++        }
++        for ring in statement.rings {
++            for claim in &ring.claims {
++                for &x in &claim.suffix_point {
++                    v.check_public_coordinate(x);
++                }
++            }
++        }
+ 
+         // The family's challenges, then lambda, as the prover drew them.
+         let family = RingFamily::draw(v);
+diff --git a/crates/pcs/src/verifier.rs b/crates/pcs/src/verifier.rs
+index 3690c9ccd..8f2653c6f 100644
+--- a/crates/pcs/src/verifier.rs
++++ b/crates/pcs/src/verifier.rs
+@@ -15,6 +15,9 @@ use primitives::field::{F64, F192};
+ ///
+ /// It extends the scalar verifier with the operations that touch roots, query indices and words of `K`.
+ pub trait OpeningVerifier: Verifier {
++    /// Audit the assumption that the clear WHIR suffix uses only public weight coordinates.
++    fn check_public_coordinate(&self, _coordinate: Self::E) {}
++
+     /// A commitment's root.
+     type Root: Copy;
+     /// A committed word of `K`.
+diff --git a/crates/primitives/src/hash/mod.rs b/crates/primitives/src/hash/mod.rs
+index ba2cabc21..c20d1485f 100644
+--- a/crates/primitives/src/hash/mod.rs
++++ b/crates/primitives/src/hash/mod.rs
+@@ -90,6 +90,75 @@ pub const PARAM_IV: [u32; 8] = {
+     h
+ };
+ 
++/// Research-only classical programmable compression oracle. The only programmable
++/// inputs have IV = PARAM_IV, counter = 64 and final = true. The default output
++/// in this executable comes from BLAKE2s. Remember every query in this domain.
++pub mod model {
++    use std::collections::{HashMap, HashSet};
++    use std::sync::{LazyLock, Mutex};
++
++    #[derive(Default)]
++    struct Table {
++        seen: HashSet<[u8; 64]>,
++        entries: HashMap<[u8; 64], [u8; 32]>,
++        pending: Option<[u8; 32]>,
++    }
++    static TABLE: LazyLock<Mutex<Table>> = LazyLock::new(Default::default);
++
++    pub fn bind_next_tree(root: [u8; 32]) {
++        assert!(TABLE.lock().unwrap().pending.replace(root).is_none());
++    }
++
++    pub fn before_tree_root(children: &[u8]) {
++        let mut table = TABLE.lock().unwrap();
++        if let Some(root) = table.pending.take() {
++            let block: [u8; 64] = children.try_into().unwrap();
++            assert!(!table.seen.contains(&block), "oracle programming conflict");
++            assert!(table.entries.insert(block, root).is_none());
++        }
++    }
++
++    pub fn export() -> Vec<u8> {
++        let table = TABLE.lock().unwrap();
++        assert!(table.pending.is_none());
++        let mut bytes = Vec::new();
++        for (block, digest) in &table.entries {
++            bytes.extend_from_slice(block);
++            bytes.extend_from_slice(digest);
++        }
++        bytes
++    }
++
++    pub fn import(bytes: &[u8]) {
++        let (entries, leftover) = bytes.as_chunks::<96>();
++        assert!(leftover.is_empty());
++        let mut table = TABLE.lock().unwrap();
++        assert!(table.entries.is_empty() && table.seen.is_empty());
++        for entry in entries {
++            assert!(
++                table
++                    .entries
++                    .insert(entry[..64].try_into().unwrap(), entry[64..].try_into().unwrap())
++                    .is_none()
++            );
++        }
++    }
++
++    pub fn programmed_points() -> usize {
++        TABLE.lock().unwrap().entries.len()
++    }
++
++    pub(super) fn observe(data: &[u8], out: &mut [u8]) {
++        let mut table = TABLE.lock().unwrap();
++        for (block, digest) in data.as_chunks::<64>().0.iter().zip(out.chunks_exact_mut(32)) {
++            table.seen.insert(*block);
++            if let Some(value) = table.entries.get(block) {
++                digest.copy_from_slice(value);
++            }
++        }
++    }
++}
++
+ /// The BLAKE2s compression: absorb block `m` at byte counter `t` into `h`.
+ ///
+ /// `last` sets the final-block flag.
+@@ -99,10 +168,22 @@ pub const PARAM_IV: [u32; 8] = {
+ /// On x86-64 it is a register-allocated kernel, elsewhere the portable code.
+ #[inline]
+ pub fn compress(h: &mut [u32; 8], m: &[u32; 16], t: u64, last: bool) {
++    let modeled = t == 64 && last && *h == PARAM_IV;
+     #[cfg(target_arch = "x86_64")]
+     x86::compress(h, m, t, last);
+     #[cfg(not(target_arch = "x86_64"))]
+     compress_portable(h, m, t, last);
++    if modeled {
++        let block: [u8; 64] = std::array::from_fn(|i| m[i / 4].to_le_bytes()[i % 4]);
++        let mut digest = state_bytes(h);
++        model::observe(&block, &mut digest);
++        *h = digest
++            .as_chunks::<4>()
++            .0
++            .try_into()
++            .map(|w: &[[u8; 4]; 8]| w.map(u32::from_le_bytes))
++            .unwrap();
++    }
+ }
+ 
+ /// The compression as written in RFC 7693, and the reference the x86-64 kernel is checked against.
+@@ -296,6 +377,9 @@ pub fn hash_many_dyn_from_state(data: &[u8], len: usize, state: &[u32; 8], t_off
+     assert_eq!(out.len(), n * OUT_LEN);
+     // SAFETY: the asserts pin the buffer sizes, and the backend is gated on the features its intrinsics need.
+     unsafe { hash_many_with::<Backend>(data, len, state, t_offset, out) }
++    if len == 64 && *state == PARAM_IV && t_offset == 0 {
++        model::observe(data, out);
++    }
+ }
+ 
+ /// The batched hash with a runtime input length, a nonzero multiple of 64.
+diff --git a/crates/zk/src/keys.rs b/crates/zk/src/keys.rs
+index eb05a8514..e305dde56 100644
+--- a/crates/zk/src/keys.rs
++++ b/crates/zk/src/keys.rs
+@@ -56,6 +56,7 @@ pub(crate) const MAX_KEYS: usize = N_SLOTS - KEY_SLOT;
+ pub struct Keys {
+     /// Every slot of lane 0: dummy operands, mask, keys, all uniform but the dummies' two products.
+     slots: Vec<F192>,
++    simulated_root: Option<([u8; 32], usize)>,
+     /// The committed words: lane 0's slots, the zero lanes and the random group.
+     words: Vec<F64>,
+     /// The commitment to the words.
+@@ -70,7 +71,17 @@ impl Keys {
+     /// Panics on a rate the hiding table does not cover.
+     #[must_use]
+     pub fn commit(ps: &mut ProverState, log_inv_rate: usize, seed: &Seed) -> Self {
++        Self::initial(ps, log_inv_rate, seed, false)
++    }
++
++    pub fn initial(ps: &mut ProverState, log_inv_rate: usize, seed: &Seed, simulate: bool) -> Self {
++        use rand_core::RngCore;
+         let mut stream = seed.stream(Purpose::Keys);
++        let simulated_root = simulate.then(|| {
++            let mut root = [0; 32];
++            stream.fill_bytes(&mut root);
++            (root, log_inv_rate)
++        });
+         let mut slots: Vec<F192> = (0..N_SLOTS).map(|_| uniform_e(&mut stream)).collect();
+         // The dummies' products, so that the dummy rows hold.
+         slots[DUMMY_SLOT + 2] = slots[DUMMY_SLOT] * slots[DUMMY_SLOT + 1];
+@@ -84,14 +95,19 @@ impl Keys {
+         let config = config_for_rate_hiding(KEY_MU, log_inv_rate).expect("a supported rate");
+         let committed =
+             CommittedStack::new_hiding(&mut words, KEY_MU, config, &mut seed.stream(Purpose::KeyCommitment));
+-        ps.prover_message(&committed.root());
++        ps.prover_message(&simulated_root.map_or_else(|| committed.root(), |p| p.0));
+         Self {
+             slots,
++            simulated_root,
+             words,
+             committed,
+         }
+     }
+ 
++    pub(crate) fn is_simulated(&self) -> bool {
++        self.simulated_root.is_some()
++    }
++
+     /// The keys, in the order the hidden messages use them.
+     #[must_use]
+     pub fn keys(&self) -> &[F192] {
+@@ -115,6 +131,26 @@ impl Keys {
+     )]
+     pub(crate) fn open(&self, ps: &mut ProverState, weights: &[F192], value: F192) {
+         let weight = word_weights(weights, F192::ZERO, |w, y| w * y);
++        if let Some((root, log_inv_rate)) = self.simulated_root {
++            let mut words = vec![F64::ZERO; LANES * LANE];
++            if let Some(i) = weights.iter().position(|w| *w != F192::ZERO) {
++                let x = value * weights[i].inv();
++                words[3 * i..3 * i + 3].copy_from_slice(&[F64(x.c0), F64(x.c1), F64(x.c2)]);
++            } else {
++                assert_eq!(value, F192::ZERO);
++            }
++            let config = config_for_rate_hiding(KEY_MU, log_inv_rate).unwrap();
++            primitives::hash::model::bind_next_tree(root);
++            let surrogate = CommittedStack::new_hiding(
++                &mut words,
++                KEY_MU,
++                config,
++                &mut crate::Randomness::Os.seed().stream(Purpose::KeyCommitment),
++            );
++            assert_eq!(root, surrogate.root());
++            surrogate.open_weighted(ps, &words, Weighted { weight: &weight, value });
++            return;
++        }
+         self.committed
+             .open_weighted(ps, &self.words, Weighted { weight: &weight, value });
+     }
+diff --git a/crates/zk/src/outer.rs b/crates/zk/src/outer.rs
+index 1e34aff19..74260276c 100644
+--- a/crates/zk/src/outer.rs
++++ b/crates/zk/src/outer.rs
+@@ -159,6 +159,13 @@ pub fn prove(ps: &mut ProverState, record: &Record<F192>, keys: &Keys) {
+ 
+     // The Spartan over the record's rows, then the dummies.
+     let mut sides = record.sides(&values);
++    if keys.is_simulated() {
++        // A public all-zero satisfied system of the recorded size. The real
++        // recorded constraints still determine the weights of the final opening.
++        for side in &mut sides {
++            side.fill(F192::ZERO);
++        }
++    }
+     for row in DUMMY_ROWS {
+         for (side, slot) in sides.iter_mut().zip(row) {
+             side.push(keys.slots()[slot]);
+diff --git a/crates/zk/src/record.rs b/crates/zk/src/record.rs
+index fcb2ebe50..aff830ef4 100644
+--- a/crates/zk/src/record.rs
++++ b/crates/zk/src/record.rs
+@@ -531,6 +531,10 @@ impl<V: Verifier> Verifier for Recorder<V> {
+ }
+ 
+ impl<V: OpeningVerifier> OpeningVerifier for Recorder<V> {
++    fn check_public_coordinate(&self, coordinate: Self::E) {
++        assert!(coordinate.public().is_some(), "witness-dependent WHIR weight");
++    }
++
+     type Root = V::Root;
+     type K = V::K;
+     type Query = V::Query;

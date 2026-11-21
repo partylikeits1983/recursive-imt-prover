@@ -19,10 +19,12 @@ UPSTREAM = "https://github.com/leanEthereum/leanVM.git"
 PIN = (ADAPTER / "upstream-revision").read_text().strip()
 
 
-def prepare_toolchain(cache):
+def prepare_toolchain(cache, salted):
     files = [ADAPTER / name for name in (
         "upstream-revision", "prepare.sh", "guest.rs", "host.rs", "eight-lanes.patch",
     )]
+    if salted:
+        files.append(ADAPTER / "salted-rows.patch")
     files.extend([REPO / "src/binary/tree.rs", REPO / "rust-toolchain.toml"])
     key = hashlib.sha256(f"{sys.platform}:{platform.machine()}".encode())
     for path in files:
@@ -40,7 +42,7 @@ def prepare_toolchain(cache):
                                cwd=source, check=True)
                 subprocess.run(["git", "checkout", "--quiet", "--detach", "FETCH_HEAD"],
                                cwd=source, check=True)
-                subprocess.run([ADAPTER / "prepare.sh", source, "--eight-lanes"], check=True)
+                subprocess.run([ADAPTER / "prepare.sh", source, "--salted-rows" if salted else "--eight-lanes"], check=True)
                 source.rename(checkout)
     return checkout
 
@@ -52,6 +54,15 @@ def count_records(path):
     return count
 
 
+def check_tree_version(directory, profile):
+    if profile == "plain":
+        return  # The native tree pins the plain leaf mode in either revision.
+    version = 21 if profile == "hiding" else 20
+    with (directory / "parent.lvm").open("rb") as proof:
+        if proof.read(6) != b"LVMT" + version.to_bytes(2, "little"):
+            raise ValueError(f"saved parent has the wrong wire version for --profile {profile}")
+
+
 def main():
     parser = argparse.ArgumentParser(prog="cargo prove-zk", description=__doc__)
     parser.add_argument("action", choices=("prove", "verify"), default="prove", nargs="?")
@@ -61,14 +72,14 @@ def main():
                         help="maximum simultaneous proofs, defaults to 1")
     parser.add_argument("--threads", type=int, default=4, choices=range(1, 65), metavar="1..64",
                         help="total prover thread budget, defaults to 4")
-    parser.add_argument("--profile", choices=("hiding", "plain"), default="hiding",
+    parser.add_argument("--profile", choices=("hiding", "hiding-v2", "plain"), default="hiding",
                         help="leaf proof mode, defaults to experimental hiding")
     parser.add_argument("-o", "--out", type=Path, help="new output directory when proving, required for verification")
     parser.add_argument("--verify", action="store_true", help="verify a saved proof from --out")
     parser.add_argument("--keep", action="store_true", help="save proofs in the directory supplied with --out")
     parser.add_argument("--verbose", action="store_true", help="show the native protocol and stage logs")
     parser.add_argument("--records", type=Path, help="independently expected ordered records for verification")
-    parser.add_argument("--checkout", type=Path, help="override the cached toolchain with a prepared eight-lane checkout")
+    parser.add_argument("--checkout", type=Path, help="use a trusted local toolchain built for the selected profile")
     args = parser.parse_args()
 
     verifying = args.verify or args.action == "verify"
@@ -79,6 +90,7 @@ def main():
         if args.out is None:
             parser.error("verify requires --out")
         directory = args.out.resolve()
+        check_tree_version(directory, args.profile)
         records = args.records.resolve() if args.records else directory / "records.bin"
         count = count_records(records)
         if args.clients is not None and count != args.clients:
@@ -89,9 +101,10 @@ def main():
         parser.error("proving requires a new --out directory")
 
     run_dir = REPO / "run"
-    checkout = args.checkout.resolve() if args.checkout else prepare_toolchain(run_dir / "native-zk-toolchain")
+    checkout = args.checkout.resolve() if args.checkout else prepare_toolchain(run_dir / "native-zk-toolchain", args.profile == "hiding")
+    native_profile = "plain" if args.profile == "plain" else "hiding"
     if verifying:
-        command = host_command(checkout, "verify", directory, count, args.threads, args.profile, 1, 1)
+        command = host_command(checkout, "verify", directory, count, args.threads, native_profile, 1, 1)
         subprocess.run([*command, records], input="go\n", text=True, check=True,
                        stdout=None if args.verbose else subprocess.DEVNULL)
         print(f"Verified {count} clients in one aggregate at {directory / 'parent.lvm'}")
@@ -117,7 +130,8 @@ def main():
             print(f"@tree\tbegin\t{count}\t{args.profile}", flush=True)
         else:
             print(f"Generating {count} synthetic client proofs with the {args.profile} profile", flush=True)
-        seconds = run_batch(checkout, directory, count, args.threads, args.profile, 1, 1, report=report, jobs=args.jobs)
+        seconds = run_batch(checkout, directory, count, args.threads, native_profile, 1, 1, report=report, jobs=args.jobs)
+        check_tree_version(directory, args.profile)
         if render_tree:
             print("@tree\tfinish", flush=True)
     if args.verbose:

@@ -1,5 +1,7 @@
 # Native leanVM hiding leaves for IMT records
 
+This document describes the eight-lane checkpoint, available as `--profile hiding-v2`. The default CLI now uses salted level-zero commitments and has a public-record simulator in a separate research build. [Current protocol and measurements](leanvm-salted-leaf.md)
+
 The fastest measured architecture was the October RISC-V leanVM verifier and recursion engine. Its first-level circuit verifies two hiding execution proofs directly and carries their deferred program and circuit claims for the native verifier to discharge. The IMT guest computes all 35 Ethereum Keccak-256 hashes and commits the ordered 96-byte public record. Native settlement verification recomputes the tree statement from the supplied ordered records. This is a research profile. Its statistical privacy proof for the complete serialized view and its 128-bit end-to-end knowledge-soundness bound remain open. [Upstream hiding leaves](https://github.com/leanEthereum/leanVM/pull/623) · [Upstream recursion](https://github.com/leanEthereum/leanVM/pull/624)
 
 ## Performance

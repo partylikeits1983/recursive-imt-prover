@@ -4,27 +4,33 @@ set -eu
 # Build in a disposable checkout of upstream leanVM.
 root="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
-    printf '%s\n' "usage: $0 CHECKOUT [--eight-lanes]" >&2
+    printf '%s\n' "usage: $0 CHECKOUT [--eight-lanes|--salted-rows]" >&2
     exit 2
 fi
 checkout="$(CDPATH='' cd -- "$1" && pwd)"
 pin="$(cat "$root/upstream-revision")"
 test "$(git -C "$checkout" rev-parse HEAD)" = "$pin"
-case ${2-} in
-    --eight-lanes)
-        patch="$root/eight-lanes.patch"
-        if ! git -C "$checkout" apply --reverse --check "$patch" 2>/dev/null; then
-            git -C "$checkout" apply "$patch"
-        fi
-        ;;
-    "")
-        if git -C "$checkout" apply --reverse --check "$root/eight-lanes.patch" 2>/dev/null; then
-            printf '%s\n' "use an unpatched checkout for the upstream profile" >&2
-            exit 2
-        fi
-        ;;
-    *) exit 2 ;;
-esac
+base_patch="$root/eight-lanes.patch"
+salt_patch="$root/salted-rows.patch"
+if git -C "$checkout" apply --reverse --check "$salt_patch" 2>/dev/null; then
+    test "${2-}" = --salted-rows || { echo "checkout already has the salted profile" >&2; exit 2; }
+else
+    case ${2-} in
+        --eight-lanes|--salted-rows)
+            if ! git -C "$checkout" apply --reverse --check "$base_patch" 2>/dev/null; then
+                git -C "$checkout" apply "$base_patch"
+            fi
+            if [ "$2" = --salted-rows ]; then git -C "$checkout" apply "$salt_patch"; fi
+            ;;
+        "")
+            if git -C "$checkout" apply --reverse --check "$base_patch" 2>/dev/null; then
+                echo "use an unpatched checkout for the upstream profile" >&2
+                exit 2
+            fi
+            ;;
+        *) exit 2 ;;
+    esac
+fi
 
 guest="$checkout/programs/imt-record/guest"
 mkdir -p "$guest/src" "$guest/.cargo"

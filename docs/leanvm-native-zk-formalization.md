@@ -1,5 +1,7 @@
 # How leanVM hides the IMT witness
 
+This document describes the eight-lane checkpoint, available as `--profile hiding-v2`. The default CLI now uses salted level-zero commitments and has a public-record simulator in a separate research build. [Current protocol and measurements](leanvm-salted-leaf.md)
+
 The IMT client runs the same fixed RV64IM guest in both proof modes. It checks the 32-level path and computes the input tag and output commitment from the same nonce and quantity used to open the input record. It publishes the digest of the three public fields. The hiding mode changes how leanVM proves that execution.
 
 1. **Mask the trace commitment.** At level 0, leanVM adds fresh polynomial padding to each committed row and reserves eight rows of uniform binary-field elements. The padding hides individually opened columns. The random rows hide the folded trace and folded padding used by the later WHIR rounds. The prover draws each proof's coins from buffered operating-system reads, modeled as independent uniform coins.
