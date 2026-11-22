@@ -1,5 +1,5 @@
 use super::resources::ProcessMonitor;
-use super::{Args, Input, TreeProgress, TreeStatement, print_machine, schedule};
+use super::{Args, Input, TreeKind, TreeProgress, TreeStatement, print_machine, schedule};
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use recursive_imt_prover::{
@@ -362,7 +362,7 @@ pub(super) fn run(
     let prep_ms = prep.elapsed().as_secs_f64() * 1000.;
     let expected = TreeStatement::from_ordered_children(&public.children)?;
     let leaves = public.children.iter().map(TreeStatement::leaf).collect();
-    let progress = Arc::new(TreeProgress::new(args.batch_size, false));
+    let progress = Arc::new(TreeProgress::new(args.batch_size, TreeKind::Standard));
     let display = Arc::clone(&progress);
     let pids = idle.iter().map(|w| w.child.id()).collect::<Vec<_>>();
     let monitor = ProcessMonitor::workers(&pids, move |peaks| {

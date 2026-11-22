@@ -9,7 +9,7 @@ use std::{
 #[path = "../../../src/bin/tree-demo/progress.rs"]
 mod progress;
 
-use progress::TreeProgress;
+use progress::{TreeKind, TreeProgress};
 
 #[derive(Default)]
 struct TreeView {
@@ -29,7 +29,7 @@ impl TreeView {
         match fields.as_slice() {
             ["begin", count, profile] => {
                 if let Ok(count @ 1..=64) = count.parse() {
-                    let tree = TreeProgress::new(count, true);
+                    let tree = TreeProgress::new(count, TreeKind::NativeZk);
                     tree.show(&format!(
                         "Preparing the {profile} profile for {count} clients"
                     ));

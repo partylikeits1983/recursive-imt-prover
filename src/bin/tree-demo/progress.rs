@@ -29,7 +29,14 @@ impl Node {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TreeKind {
+    Standard,
+    NativeZk,
+}
+
 pub(super) struct TreeProgress {
+    kind: TreeKind,
     state: Mutex<ProgressState>,
     interactive: bool,
     color: bool,
@@ -42,7 +49,8 @@ struct ProgressState {
 }
 
 impl TreeProgress {
-    pub fn new(leaves: usize, repeat_incomplete: bool) -> Self {
+    pub fn new(leaves: usize, kind: TreeKind) -> Self {
+        let repeat_incomplete = kind == TreeKind::NativeZk;
         let capacity = if repeat_incomplete {
             leaves.max(2)
         } else {
@@ -67,6 +75,7 @@ impl TreeProgress {
             terminal && columns.is_none_or(|n| n >= 40.max(16 + position(leaves, 0, leaves - 1)));
         let color = terminal && env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
         Self {
+            kind,
             state: Mutex::new(ProgressState {
                 rows,
                 peak_line: DEFAULT_PEAKS.into(),
@@ -80,8 +89,11 @@ impl TreeProgress {
     pub fn show(&self, message: &str) {
         let mut state = self.state.lock().unwrap();
         eprintln!("\nProof tree   · waiting   ◇ proving   ● proved   × failed");
-        if self.color {
-            let [leaf, pair, merge] = [0, 1, 2].map(|level| circuit_style(level, self.color));
+        if self.kind == TreeKind::NativeZk {
+            eprintln!("{}", verifier_legend(state.rows.len(), self.color));
+        } else if self.color {
+            let [leaf, pair, merge] =
+                [0, 1, 2].map(|level| row_style(level, self.kind, self.color));
             eprintln!(
                 "Circuits     {leaf}IMT child{leaf:#}   {pair}First aggregation{pair:#}   {merge}Recursive merge{merge:#}"
             );
@@ -89,7 +101,7 @@ impl TreeProgress {
         if self.interactive {
             eprint!(
                 "{}{message}\n{}\n",
-                tree(&state.rows, self.color),
+                tree(&state.rows, self.kind, self.color),
                 state.peak_line
             );
             state.visible = true;
@@ -153,7 +165,7 @@ impl TreeProgress {
         } else if node == Node::Failed
             || (node == Node::Done && rows[level].iter().all(|&n| n == Node::Done))
         {
-            eprintln!("{}", row(rows, level, self.color));
+            eprintln!("{}", row(rows, level, self.kind, self.color));
         }
     }
 
@@ -173,7 +185,7 @@ impl TreeProgress {
             self.redraw(&state, "Root verified");
             state.visible = false;
         } else {
-            eprint!("{}", tree(&state.rows, self.color));
+            eprint!("{}", tree(&state.rows, self.kind, self.color));
             eprintln!("Root verified");
         }
     }
@@ -186,7 +198,7 @@ impl TreeProgress {
             out,
             "\x1b[{}A\r{}\x1b[2K{message}\n\x1b[2K{}",
             2 * state.rows.len() + 1,
-            tree(&state.rows, self.color),
+            tree(&state.rows, self.kind, self.color),
             state.peak_line
         );
     }
@@ -211,8 +223,18 @@ fn position(leaves: usize, level: usize, index: usize) -> usize {
     start * spacing + (width - 1) * spacing / 2
 }
 
-fn circuit_style(level: usize, color: bool) -> Style {
-    if !color {
+fn verifier_legend(levels: usize, color: bool) -> String {
+    let pair = row_style(1, TreeKind::NativeZk, color);
+    let mut legend = format!("Verifiers    {pair}Pairs verify IMT leaves{pair:#}");
+    if levels > 2 {
+        let merge = row_style(2, TreeKind::NativeZk, color);
+        legend.push_str(&format!("   {merge}Upper merges verify parents{merge:#}"));
+    }
+    legend
+}
+
+fn row_style(level: usize, kind: TreeKind, color: bool) -> Style {
+    if !color || (kind == TreeKind::NativeZk && level == 0) {
         return Style::new();
     }
     match level {
@@ -223,7 +245,7 @@ fn circuit_style(level: usize, color: bool) -> Style {
     .on_default()
 }
 
-fn row(rows: &[Vec<Node>], level: usize, color: bool) -> String {
+fn row(rows: &[Vec<Node>], level: usize, kind: TreeKind, color: bool) -> String {
     let nodes = &rows[level];
     let leaves = rows[0].len();
     let mut marks = vec![' '; position(leaves, level, nodes.len() - 1) + 1];
@@ -231,7 +253,7 @@ fn row(rows: &[Vec<Node>], level: usize, color: bool) -> String {
         marks[position(leaves, level, index)] = node.glyph();
     }
     let done = nodes.iter().filter(|&&n| n == Node::Done).count();
-    let style = circuit_style(level, color);
+    let style = row_style(level, kind, color);
     format!(
         "{style}{:<7} {:>2}/{:<2}  {}{style:#}",
         label(level, rows.len()),
@@ -241,7 +263,7 @@ fn row(rows: &[Vec<Node>], level: usize, color: bool) -> String {
     )
 }
 
-fn tree(rows: &[Vec<Node>], color: bool) -> String {
+fn tree(rows: &[Vec<Node>], kind: TreeKind, color: bool) -> String {
     let leaves = rows[0].len();
     let mut lines = Vec::new();
     for level in 0..rows.len() {
@@ -265,13 +287,14 @@ fn tree(rows: &[Vec<Node>], color: bool) -> String {
                     edges[left] = '├';
                 }
             }
+            let style = row_style(level, kind, color && kind == TreeKind::NativeZk);
             lines.push(format!(
-                "{:15}{}",
+                "{:15}{style}{}{style:#}",
                 "",
                 edges.into_iter().collect::<String>().trim_end()
             ));
         }
-        lines.push(row(rows, level, color));
+        lines.push(row(rows, level, kind, color));
     }
     lines.push(String::new());
     lines.join("\n")
@@ -281,7 +304,7 @@ fn tree(rows: &[Vec<Node>], color: bool) -> String {
 mod tests {
     use std::{sync::Barrier, thread};
 
-    use super::{Node, TreeProgress, tree};
+    use super::{Node, TreeKind, TreeProgress, tree, verifier_legend};
 
     #[test]
     fn four_leaves_show_both_siblings_and_their_parent() {
@@ -290,7 +313,7 @@ mod tests {
             vec![Node::Proving, Node::Done],
             vec![Node::Waiting],
         ];
-        let diagram = tree(&rows, false);
+        let diagram = tree(&rows, TreeKind::Standard, false);
         assert_eq!(
             diagram.lines().collect::<Vec<_>>(),
             [
@@ -307,9 +330,9 @@ mod tests {
     fn all_supported_sizes_fit_eighty_columns() {
         for leaves in 1usize..=64 {
             let depth = leaves.next_power_of_two().ilog2() as usize;
-            let display = TreeProgress::new(leaves, false);
+            let display = TreeProgress::new(leaves, TreeKind::Standard);
             let state = display.state.lock().unwrap();
-            let diagram = tree(&state.rows, false);
+            let diagram = tree(&state.rows, display.kind, false);
             assert_eq!(
                 state.rows.iter().map(Vec::len).sum::<usize>(),
                 2 * leaves - 1
@@ -322,7 +345,7 @@ mod tests {
     #[test]
     fn repeated_subtrees_show_every_proof_without_extra_client_glyphs() {
         for leaves in 1usize..=64 {
-            let display = TreeProgress::new(leaves, true);
+            let display = TreeProgress::new(leaves, TreeKind::NativeZk);
             let state = display.state.lock().unwrap();
             let expected: Vec<_> = (0..=leaves.max(2).next_power_of_two().ilog2())
                 .map(|level| leaves.div_ceil(1 << level))
@@ -331,7 +354,7 @@ mod tests {
                 state.rows.iter().map(Vec::len).collect::<Vec<_>>(),
                 expected
             );
-            let diagram = tree(&state.rows, false);
+            let diagram = tree(&state.rows, display.kind, false);
             assert!(diagram.lines().all(|line| line.chars().count() <= 80));
             if !leaves.is_power_of_two() || leaves == 1 {
                 assert!(diagram.contains('│'));
@@ -342,8 +365,8 @@ mod tests {
     #[test]
     fn colors_follow_circuit_reuse_through_the_root() {
         let rows: Vec<_> = [8, 4, 2, 1].map(|n| vec![Node::Done; n]).into();
-        let plain = tree(&rows, false);
-        let colored = tree(&rows, true);
+        let plain = tree(&rows, TreeKind::Standard, false);
+        let colored = tree(&rows, TreeKind::Standard, true);
         let mut colors = ["\x1b[36m", "\x1b[33m", "\x1b[35m", "\x1b[35m"].into_iter();
         for (i, (line, expected)) in colored.lines().zip(plain.lines()).enumerate() {
             if i % 2 == 0 {
@@ -356,8 +379,30 @@ mod tests {
     }
 
     #[test]
+    fn zk_colors_identify_the_verifier_at_the_receiving_parent() {
+        let rows = [16, 8, 4, 2, 1].map(|n| vec![Node::Done; n]);
+        let diagram = tree(&rows, TreeKind::NativeZk, true);
+        let lines: Vec<_> = diagram.lines().collect();
+        assert!(!lines[0].contains('\x1b'));
+        for (level, expected) in [
+            (1, "\x1b[33m"),
+            (2, "\x1b[35m"),
+            (3, "\x1b[35m"),
+            (4, "\x1b[35m"),
+        ] {
+            assert!(lines[2 * level - 1].trim_start().starts_with(expected));
+            assert!(lines[2 * level].starts_with(expected));
+        }
+        assert_eq!(
+            verifier_legend(2, false),
+            "Verifiers    Pairs verify IMT leaves"
+        );
+        assert!(!tree(&rows, TreeKind::NativeZk, false).contains('\x1b'));
+    }
+
+    #[test]
     fn sibling_progress_follows_completion_order() {
-        let display = TreeProgress::new(4, false);
+        let display = TreeProgress::new(4, TreeKind::Standard);
         display.show("Proving child proofs");
         let barrier = Barrier::new(2);
         thread::scope(|scope| {

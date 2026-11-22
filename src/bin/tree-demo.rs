@@ -55,7 +55,7 @@ use recursive_imt_prover::{
     files::{read_bounded, read_json, write_json},
 };
 
-use progress::TreeProgress;
+use progress::{TreeKind, TreeProgress};
 use resources::{ProcessMonitor, print_machine};
 use schedule::{Input, Limits};
 use storage::{StoredProof, scratch_directory};
@@ -371,7 +371,7 @@ fn main() -> Result<()> {
     eprintln!("Preparing circuits…");
     let environment = environment();
     print_machine(&environment, args.threads);
-    let progress = Arc::new(TreeProgress::new(args.batch_size, false));
+    let progress = Arc::new(TreeProgress::new(args.batch_size, TreeKind::Standard));
     let display = Arc::clone(&progress);
     let monitor = ProcessMonitor::start(move |peaks| {
         display.update_peaks(peaks.status_line());
