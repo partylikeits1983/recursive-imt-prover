@@ -1,6 +1,6 @@
 # Recursive IMT prover
 
-Two Rust crates prove an ordered batch of private depth-32 Ethereum Keccak IMT records. Run either command from the repository root.
+Both provers check the same private depth-32 Ethereum Keccak IMT record and aggregate an ordered batch into one proof. The custom circuit encodes the record checks directly over binary fields. The masked leanVM prover runs them as a RISC-V program and verifies its execution proofs recursively. Run either command from the repository root.
 
 ```sh
 cargo prove-circuit -n 16 -j 4
@@ -17,6 +17,19 @@ cargo prove-leanvm-zk -n 16 -j 4
 | Implementation | [prove-circuit](crates/prove-circuit/) | [prove-leanvm-zk](crates/prove-leanvm-zk/) |
 
 Each default client proves knowledge of an input record opening and its private membership path, binds the public input tag to the same nonce, and carries the same private 64-bit quantity into the output commitment. Its public record is `root || input_tag || output_commitment`, three 32-byte fields in order. Both demos generate synthetic witnesses. Each backend uses its own aggregate format and verifier. [Record constraints](docs/protocol.md) · [Shared Keccak encoding](crates/imt-common/src/tree.rs)
+
+## Measured performance
+
+On a shared Apple M2 Pro with four prover threads and `-j 4`, **16 fresh masked leanVM proofs aggregated and verified in 18.812 s**. The same command took **30.417 s** while the Rust test suite was running. The clock starts when all serialized client proofs are available and stops when a separate native process verifies the saved root. It includes proof decoding, every parent and merge, and writing the root to disk. Client proving and reusable setup are timed separately.
+
+| Masked leanVM batch | Earlier median of three runs (range) | Latest individual runs |
+| --- | --- | --- |
+| 2 clients → 1 verified parent | 0.821 s (0.814–0.850 s) | 1.827 s, 1.004 s |
+| 16 clients → 1 verified root | 15.888 s (15.366–15.909 s) | 30.417 s, 18.812 s |
+
+The 18.812 s run produced a **298,855-byte** aggregate. Its native verification took **59 ms**, included in the total. Each of the 16 client proofs took 2.005–2.982 s to generate with up to four clients proving concurrently. Reusable setup took 0.224 s in the aggregation process and 0.237 s in the verifier. [Masking profile and stage timings](docs/leanvm-salted-leaf.md#measured-cost)
+
+For the **custom circuit**, a four-client run on the same machine and thread budget took **130.0 s** from completion of the last client proof to independent root verification. Its root was **948,309 bytes**, and native verification took **290 ms**. The custom scheduler can start a parent as soon as both children finish. This measurement therefore has a different batch size and start point from the leanVM timings. The custom CLI writes these measurements to `report.json` when run with `--keep --out`. [Custom tree and scheduling](docs/aggregation-tree.md)
 
 ## Run and verify the custom circuit
 
@@ -49,8 +62,6 @@ cargo prove-leanvm-zk --verify --out run/leanvm-sixteen --records run/leanvm-six
 The terminal shows a proof tree. Its two verifier colors identify the first parents and the recursive merges. The leaves are client proofs. `-j` controls simultaneous proofs and `--threads` caps the prover thread budget. The host saves fresh serialized clients, the ordered record list, one root proof and a stage log. Verification uses the pinned IMT program and finishes in a separate native process. In an application, supply an independently obtained ordered record list with `--records`. The verifier rejects duplicate real input tags. For odd widths, the tree repeats the final node for padding. [Guest](crates/prove-leanvm-zk/guest.rs) · [Prover and verifier](crates/prove-leanvm-zk/host.rs)
 
 The default `--profile hiding` masks the trace and witness-dependent proof messages, uses eight random lanes and salts authenticated level-zero rows. The first parent pins the hiding mode. Pass `--profile plain` at both proving and verification to run the non-hiding control on the same build. A separate simulator constructs serialized leaf views from public records in a programmable compression model. Statistical privacy for the entire batch and 128-bit recursive knowledge soundness still need a reviewed bound. [Masking construction, simulator and open obligations](docs/leanvm-salted-leaf.md)
-
-Three earlier four-thread M2 Pro runs measured a median **0.821 s** from two serialized clients to a verified parent and **15.888 s** from 16 serialized clients to a verified root. Those clocks include proof-dependent preparation and independent native verification. Client proving and reusable setup were measured separately. [Measurement ranges and proof sizes](docs/leanvm-salted-leaf.md#measured-cost)
 
 ### Open the recursive verifier ISA in VS Code
 
