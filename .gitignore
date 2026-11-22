@@ -1,6 +1,4 @@
-/target/
-/adapters/leanvm/target/
-/adapters/leanvm/native-zk/target/
+target/
 /run/
 *.profraw
 .DS_Store

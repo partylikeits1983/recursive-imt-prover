@@ -1,6 +1,6 @@
 # How leanVM hides the IMT witness
 
-This document describes the eight-lane checkpoint, available as `--profile hiding-v2`. The default CLI now uses salted level-zero commitments and has a public-record simulator in a separate research build. [Current protocol and measurements](leanvm-salted-leaf.md)
+This document describes the eight-lane checkpoint, preserved at revision `58134dc`. The default CLI now uses salted level-zero commitments and has a public-record simulator in a separate research build. [Current protocol and measurements](leanvm-salted-leaf.md)
 
 The IMT client runs the same fixed RV64IM guest in both proof modes. It checks the 32-level path and computes the input tag and output commitment from the same nonce and quantity used to open the input record. It publishes the digest of the three public fields. The hiding mode changes how leanVM proves that execution.
 
@@ -12,7 +12,7 @@ Higher nodes use ordinary recursion proofs. Once the leaf proof is simulatable, 
 
 ## Switching modes
 
-On this pinned upstream revision, the client switch is `Prover::new(rate).zero_knowledge(Randomness::Os)`. The same program and advice go to `prove`. The proof codec and Fiat–Shamir session change with the mode. The first-level tree is configured with `LeafShape::measured(...).zero_knowledge()`, which selects a different verifier circuit and pins the leaf mode and program. A plain leaf and a relabeled plain proof fail that tree. The demo defaults to the experimental hiding profile. Use `cargo prove-zk --profile plain` for a synthetic plain-mode control and select the same mode when verifying the saved parent. The repository's other leanVM revision needs a port of the hiding commitment, transcript recorder, outer proof, and recursive verifier before it can expose this switch.
+On this pinned upstream revision, the client switch is `Prover::new(rate).zero_knowledge(Randomness::Os)`. The same program and advice go to `prove`. The proof codec and Fiat–Shamir session change with the mode. The first-level tree is configured with `LeafShape::measured(...).zero_knowledge()`, which selects a different verifier circuit and pins the leaf mode and program. A plain leaf and a relabeled plain proof fail that tree. The demo defaults to the experimental hiding profile. Use `cargo prove-leanvm-zk --profile plain` for a synthetic plain-mode control and select the same mode when verifying the saved parent.
 
 ## What a Lean proof would establish
 

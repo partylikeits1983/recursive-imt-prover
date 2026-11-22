@@ -36,7 +36,6 @@ each at most 32. Doubling uses a binary-coordinate shift, not field addition.
 Final verification rehashes the complete ordered `(root, input_tag, output_commitment)` vector.
 Roots may differ and repeated statements are permitted.
 
-The leanVM CLI also supports uneven batches of up to 64 clients. A parent with `n` clients splits at the greatest power of two strictly below `n`. Each real client occurs once in the schedule, which uses exactly `n − 1` merges. The variable-count guest verifies the two child digests and counts in that order. [Guest](../adapters/leanvm/recursion/imt_counts.py) · [Schedule](../src/bin/tree-demo/schedule.rs)
 
 Two instances of one verifier template authenticate the two input proofs. Each
 instance computes the parent using its own authenticated digest and a private
@@ -178,13 +177,13 @@ verified the 909,023-byte aggregate in 112 ms. The median merge took
 
 ```sh
 # Two merge levels exercise verification of the merge's own output.
-cargo prove -n 8 --keep --out run/tree8
+cargo prove-circuit -n 8 --keep --out run/tree8
 
 # Full acceptance: 64 independent children and one merge key at all five levels.
 cargo test --locked --release --test cyclic_tree -- --ignored --nocapture
 
 # Independent verification: only final proof, ordered list and trusted key files.
-cargo prove --verify --out run/tree8
+cargo prove-circuit --verify --out run/tree8
 ```
 
 `--threads` sets the total Rayon worker count. `-j N` limits concurrent proofs
@@ -198,7 +197,7 @@ the start of the tree. Imports of sibling proofs can also run concurrently.
 The integration test uses four threads by default and accepts an override
 through `RAYON_NUM_THREADS`.
 
-`tree-demo` records every proof time, circuit construction count, verifier digest,
+`cargo prove-circuit` records every proof time, circuit construction count, verifier digest,
 geometry, security parameters, environment and process peak RSS. It rejects
 invalid child statements, foreign carried authorities, altered roots, input tags, output commitments, order, counts and damaged proof encodings. The 64-child integration test
 also copies only final verification artifacts into an isolated directory and

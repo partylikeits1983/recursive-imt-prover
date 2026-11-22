@@ -15,7 +15,7 @@ statements. Children can refer to different IMT roots.
 
 The child witness stays with the client. The aggregator publishes the ordered
 statements alongside the final proof. This walkthrough follows the recursive
-path selected by `cargo prove`. [Tree driver](../src/bin/tree-demo.rs)
+path selected by `cargo prove-circuit`. [Tree driver](../crates/prove-circuit/src/bin/prove-circuit.rs)
 
 ## 1. Define what one child must prove
 
@@ -55,7 +55,7 @@ The same $q$ occurs in both commitments, so a replacement preserves the
 quantity. The tag depends only on the input nonce, so reusing that nonce
 repeats the public tag even across different roots. The application decides
 which roots it accepts, checks for previously used tags and appends accepted
-outputs. The public statement contains no post-update root. [Record encoding](../src/binary/tree.rs) · [Statement and witness types](../src/binary/relation.rs)
+outputs. The public statement contains no post-update root. [Record encoding](../crates/imt-common/src/tree.rs) · [Statement and witness types](../crates/prove-circuit/src/binary/relation.rs)
 
 ## 2. Turn the child computation into row constraints
 
@@ -89,7 +89,7 @@ the AIR packs 64 Boolean state bits and equates the result to the
 corresponding column. This is what prevents combining a valid membership
 path for one record with the tag or quantity of another. Fixed preprocessing
 also pins the domain tags, sponge padding, round selectors and digest-check
-rows. [Membership trace and AIR](../src/binary/veil/membership_air.rs)
+rows. [Membership trace and AIR](../crates/prove-circuit/src/binary/veil/membership_air.rs)
 
 ## 3. Prove the child AIR while masking the witness
 
@@ -138,7 +138,7 @@ rows. [Membership trace and AIR](../src/binary/veil/membership_air.rs)
 
 The masking construction adapts VEIL to these binary fields. A formal
 zero-knowledge argument for the complete child transcript remains open.
-The aggregate proofs are non-ZK. [Child prover and replay](../src/binary/veil/child.rs) · [Message masking](../src/binary/veil/compiler.rs) · [Trace openings](../src/binary/veil/stacked_oracle.rs) · [VEIL paper](https://eprint.iacr.org/2026/683)
+The aggregate proofs are non-ZK. [Child prover and replay](../crates/prove-circuit/src/binary/veil/child.rs) · [Message masking](../crates/prove-circuit/src/binary/veil/compiler.rs) · [Trace openings](../crates/prove-circuit/src/binary/veil/stacked_oracle.rs) · [VEIL paper](https://eprint.iacr.org/2026/683)
 
 ## 4. Verify two children and bind their order
 
@@ -165,7 +165,7 @@ hashes its own statement, places the two leaf digests according to its public
 role (0 for left, 1 for right), and constrains the result to the public parent
 digest and count 2. Both copies must reach the same parent. Supplying a
 conflicting sibling while preserving that digest would require a Keccak
-collision. [Pair circuit](../src/binary/veil/aggregate.rs) · [Digest and count gadgets](../src/binary/aggregation_tree.rs)
+collision. [Pair circuit](../crates/prove-circuit/src/binary/veil/aggregate.rs) · [Digest and count gadgets](../crates/prove-circuit/src/binary/aggregation_tree.rs)
 
 ## 5. Prove the parent verifier circuit
 
@@ -256,7 +256,7 @@ Each input proof must carry the same $A$ as the parent. First aggregation
 allows the carried value to be supplied so its key can be prepared before
 the merge key exists. Final verification fixes $A$ from the trusted merge
 key. Counts halve on every descent through a merge, so this chain terminates
-at actual child verifications. [Cyclic merge circuit](../src/binary/aggregation_tree/cyclic.rs) · [Authority encoding](../crates/flock-backend/src/verifier/aggregate.rs)
+at actual child verifications. [Cyclic merge circuit](../crates/prove-circuit/src/binary/aggregation_tree/cyclic.rs) · [Authority encoding](../crates/flock-backend/src/verifier/aggregate.rs)
 
 **Four-child example.** Given $S_0,S_1,S_2,S_3$, the two first parents prove
 $A_{01}=M(D(S_0),D(S_1))$ and $A_{23}=M(D(S_2),D(S_3))$. Their counts
@@ -284,11 +284,11 @@ repository root with a fresh output directory. The second command starts
 a verifier that reads the saved bundle.
 
 ```sh
-cargo prove -n 4 --keep --out run/methodology-four
-cargo prove --verify --out run/methodology-four
+cargo prove-circuit -n 4 --keep --out run/methodology-four
+cargo prove-circuit --verify --out run/methodology-four
 ```
 
 The implementation uses Johnson-bound WHIR parameters. The child code rate is
 $1/16$, and the recursive main and preprocessing rates are both $1/2$. The
 project targets 128-bit classical security. End-to-end soundness accounting
-and a joint privacy proof for the masked child remain open. [Fresh-process verifier](../src/bin/tree-demo.rs) · [Trust assumptions and security accounting](binary-security.md)
+and a joint privacy proof for the masked child remain open. [Fresh-process verifier](../crates/prove-circuit/src/bin/prove-circuit.rs) · [Trust assumptions and security accounting](binary-security.md)

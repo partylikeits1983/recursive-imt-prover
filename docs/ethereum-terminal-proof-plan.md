@@ -51,7 +51,7 @@ python3 crates/evm-verifier/scripts/replay.py --solc /path/to/solc-0.8.28 --anvi
 
 ## What the proof must authenticate
 
-Start with the existing root statement. Each of the 64 leaves exposes a 32-byte membership root, input tag and output commitment. The tree binds their exact order using domain-separated Keccak leaf and node hashes and includes both child counts at each merge. The EVM entry point must obtain the expected batch digest from the application and compare it with the proof's public output. Accepting whichever digest a caller supplies would prove membership in a batch of the caller's choice. Fix the count to 64 and pin the inner verifier authority, outer program or circuit, and verifier module addresses. [Ordered statement](../src/binary/aggregation_tree.rs) · [Verifier authority](../src/binary/aggregation_tree/cyclic.rs)
+Start with the existing root statement. Each of the 64 leaves exposes a 32-byte membership root, input tag and output commitment. The tree binds their exact order using domain-separated Keccak leaf and node hashes and includes both child counts at each merge. The EVM entry point must obtain the expected batch digest from the application and compare it with the proof's public output. Accepting whichever digest a caller supplies would prove membership in a batch of the caller's choice. Fix the count to 64 and pin the inner verifier authority, outer program or circuit, and verifier module addresses. [Ordered statement](../crates/prove-circuit/src/binary/aggregation_tree.rs) · [Verifier authority](../crates/prove-circuit/src/binary/aggregation_tree/cyclic.rs)
 
 For settlement, the pool must also enforce accepted anchors, spent tags and output insertion. Public deposits or withdrawals need asset, amount and transfer details bound to the actual Ethereum action. A private send can expose its spent tag and new commitment while keeping the amount and recipient inside the note. Bind the chain, pool and version where the spend is authorized if it must be usable only in that domain. Hashing a destination into an outer envelope alone lets someone rewrap the same domain-independent inner proof. Measure the pool's data publication, state writes and transfers alongside the verifier when evaluating the user's total fee. [Current child relation](protocol.md#child-statement) · [Current aggregation scope](binary-security.md)
 
@@ -67,26 +67,6 @@ For an ordinary call, let `t = zero_calldata_bytes + 4 × nonzero_calldata_bytes
 2. **Verify the final proof in Solidity.** Pin the authority and proof version. Recompute the Fiat–Shamir transcript and verify the arithmetic, linked Keccak and polynomial-opening equations. Bind the expected 32-byte ordered digest and leaf count. Test honest fresh proofs and independent mutations of statements, openings and keys. Deploy with normal code-size limits. Record a successful ordinary transaction below 11M gas. [Native verifier](../crates/flock-backend/src/checkpoint.rs) · [Contract sources](../crates/evm-verifier/)
 3. **Assess the same verification in LeanVM.** Measure native field operations, Keccak, guest cycles, proof bytes and prover resources. The theorem and expected authority must match the Solidity path. The complete certified Solidity verifier for one native midpoint root used 9,905 Keccak-f permutations in the opcode trace. A guest checking that proof also has to reproduce its binary-field arithmetic and all public bindings. The current guest exercises four sumcheck updates with host-supplied challenges. The upstream VM targets 125-bit ROM soundness and needs reconciliation with the repository’s 128-bit classical target. [Pinned LeanVM](https://github.com/leanEthereum/leanVM/tree/5b43139d50272f996ca884669b1d51555af1f35d)
 4. **Substantiate production security.** Publish reproducible parameters and proof formats, reconcile component bounds across recursive levels, and review the verifier and privacy claims. Bound untrusted proof decoding and rerun cross-version fixtures when the key or format changes. [Security accounting](binary-security.md)
-
-### Reproduce the verifier baseline and guest check
-
-For the saved merge key, factoring the Keccak equality weights and reusing authenticated upper Merkle nodes reduced the circuit from 9,213,457 to 9,197,287 operations and from 21,832 to 21,670 Keccak permutations. These counts describe the recursive circuit. EVM gas and LeanVM cycles require separate measurements. The circuit count depends on the trusted merge key. Regenerate it from the benchmark key or the key from a new 64-leaf tree. The profile counts the operations to verify **one** root.
-
-```sh
-cargo run --locked --release --example root-verifier-profile -- --key "$KEY" --trusted "$TRUSTED_JSON"
-cargo test --manifest-path adapters/leanvm/Cargo.toml --locked --release -- --nocapture
-```
-
-The current guest proves four consecutive evaluation-basis WHIR sumcheck updates captured while Rust verified the saved 64-leaf proof. Each input is three Poly64 coefficients. The public output commits to the initial claim, both round messages, the supplied challenge and the computed result of each round. The native trace supplies the expected output independently. The computation took **263 guest cycles** at all four code rates supported by the pin. The full root guest still needs to derive the challenges from the native Fiat–Shamir transcript and check the rest of the native proof. [Pinned guest](../adapters/leanvm/whir_rounds.py) · [Native trace](../crates/flock-backend/tests/fixtures/native-root-whir-rounds.txt) · [Conformance test](../adapters/leanvm/tests/round.rs)
-
-| LeanVM code rate | Component proof bytes | Zero bytes | Calldata floor if sent unchanged |
-| --- | ---: | ---: | ---: |
-| 1/2 | 173,784 | 21,702 | 6,321,300 gas |
-| 1/4 | 125,168 | 9,439 | 4,744,550 gas |
-| 1/8 | 104,388 | 5,332 | 4,036,560 gas |
-| 1/16 | 94,456 | 4,050 | 3,677,740 gas |
-
-The floor includes the transaction base and excludes ABI framing. Larger evaluation domains cost additional prover work. Choose the release rate after measuring full-root proving resources, verifier execution, calldata and soundness together.
 
 ## Where lattices could help
 

@@ -4,6 +4,5 @@ RAYON_NUM_THREADS = { value = "4", force = false }
 git-fetch-with-cli = true
 
 [alias]
-prove = "run --quiet --locked --release --bin tree-demo --"
-prove-zk = "run --quiet --locked --release --manifest-path adapters/leanvm/native-zk/Cargo.toml --"
-masked-oracle = "run --quiet --locked --release -p imt-leanvm-masked-client --"
+prove-circuit = "run --quiet --locked --release -p prove-circuit --bin prove-circuit --"
+prove-leanvm-zk = "run --quiet --locked --release -p prove-leanvm-zk --"

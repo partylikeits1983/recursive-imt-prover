@@ -53,13 +53,9 @@ Fiat-Shamir composition are separate. See [security limitations](binary-security
 
 ## End-to-end aggregate
 
-`masked-demo` produces independent child proofs and drops their IMT witnesses.
-The aggregator receives only child proofs and the three public fields per child. Flock or the
-checkpoint backend constrains the complete child verifier inside one non-ZK
-proof. Final verification needs that aggregate, its public statement and trusted
-verifier data, without the child proofs.
-
-The flat-batch benchmark has measurements through eight children.
+The custom circuit generates independent child proofs. The aggregator receives the
+proofs and three public fields per child. Historical flat-batch measurements cover
+up to eight children.
 In the recursive tree, the first aggregation verifies two children and binds
 their ordered statements to a Keccak digest and count. The first aggregation
 and merge share a verifier layout and carry the merge authority. For the previous statement, the 64-child

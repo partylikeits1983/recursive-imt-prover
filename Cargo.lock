@@ -379,77 +379,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "experimental_keccak_gkr"
-version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM?rev=73c2cc094c0be4a1c5af6ec613e8021c9e16da87#73c2cc094c0be4a1c5af6ec613e8021c9e16da87"
-dependencies = [
- "experimental_parallel",
- "experimental_pcs",
- "experimental_primitives",
- "fiat_shamir_prover",
- "tracing",
- "verifier",
-]
-
-[[package]]
-name = "experimental_lean_vm_core"
-version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM?rev=73c2cc094c0be4a1c5af6ec613e8021c9e16da87#73c2cc094c0be4a1c5af6ec613e8021c9e16da87"
-dependencies = [
- "experimental_keccak_gkr",
- "experimental_parallel",
- "experimental_pcs",
- "experimental_primitives",
- "fiat_shamir_prover",
- "isa",
- "tracing",
- "verifier",
-]
-
-[[package]]
-name = "experimental_parallel"
-version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM?rev=73c2cc094c0be4a1c5af6ec613e8021c9e16da87#73c2cc094c0be4a1c5af6ec613e8021c9e16da87"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "experimental_pcs"
-version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM?rev=73c2cc094c0be4a1c5af6ec613e8021c9e16da87#73c2cc094c0be4a1c5af6ec613e8021c9e16da87"
-dependencies = [
- "experimental_parallel",
- "experimental_primitives",
- "fiat_shamir_prover",
- "tracing",
- "verifier",
-]
-
-[[package]]
-name = "experimental_primitives"
-version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM?rev=73c2cc094c0be4a1c5af6ec613e8021c9e16da87#73c2cc094c0be4a1c5af6ec613e8021c9e16da87"
-dependencies = [
- "experimental_parallel",
- "fiat_shamir_prover",
- "keccak256",
-]
-
-[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
-
-[[package]]
-name = "fiat_shamir_prover"
-version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM?rev=73c2cc094c0be4a1c5af6ec613e8021c9e16da87#73c2cc094c0be4a1c5af6ec613e8021c9e16da87"
-dependencies = [
- "keccak256",
- "verifier",
-]
 
 [[package]]
 name = "find-msvc-tools"
@@ -538,6 +471,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e712f64ec3850b98572bffac52e2c6f282b29fe6c5fa6d42334b30be438d95c1"
 
 [[package]]
+name = "imt-common"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "sha3",
+]
+
+[[package]]
 name = "imt-flock-backend"
 version = "0.1.0"
 dependencies = [
@@ -586,55 +528,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "imt-leanvm-masked-client"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "experimental_lean_vm_core",
- "isa",
- "itertools",
- "p3-air 0.9.0-rc.2",
- "p3-baby-bear",
- "p3-binary-field 0.9.0-rc.2",
- "p3-challenger 0.9.0-rc.2",
- "p3-commit 0.9.0-rc.2",
- "p3-dft 0.9.0-rc.2",
- "p3-field 0.9.0-rc.2",
- "p3-fri",
- "p3-keccak 0.9.0-rc.2",
- "p3-keccak-air",
- "p3-matrix 0.9.0-rc.2",
- "p3-merkle-tree 0.9.0-rc.2",
- "p3-symmetric 0.9.0-rc.2",
- "p3-uni-stark",
- "p3-util 0.9.0-rc.2",
- "postcard",
- "rand",
- "recursive-imt-prover",
- "serde",
- "serde_json",
- "sha3",
- "tempfile",
- "thiserror",
- "tracing",
- "verifier",
- "zkdsl_compiler",
-]
-
-[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
-
-[[package]]
-name = "isa"
-version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM?rev=73c2cc094c0be4a1c5af6ec613e8021c9e16da87#73c2cc094c0be4a1c5af6ec613e8021c9e16da87"
-dependencies = [
- "verifier",
-]
 
 [[package]]
 name = "itertools"
@@ -659,11 +556,6 @@ checksum = "cb26cec98cce3a3d96cbb7bced3c4b16e3d13f27ec56dbd62cbc8f39cfb9d653"
 dependencies = [
  "cpufeatures 0.2.17",
 ]
-
-[[package]]
-name = "keccak256"
-version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM?rev=73c2cc094c0be4a1c5af6ec613e8021c9e16da87#73c2cc094c0be4a1c5af6ec613e8021c9e16da87"
 
 [[package]]
 name = "libc"
@@ -2025,6 +1917,55 @@ dependencies = [
 ]
 
 [[package]]
+name = "prove-circuit"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ctrlc",
+ "hex",
+ "imt-common",
+ "imt-flock-backend",
+ "libc",
+ "mimalloc",
+ "p3-air 0.9.0-rc.2",
+ "p3-binary-dft 0.9.0-rc.2",
+ "p3-binary-field 0.9.0-rc.2",
+ "p3-binary-pcs 0.9.0-rc.2",
+ "p3-bus 0.9.0-rc.2",
+ "p3-challenger 0.9.0-rc.2",
+ "p3-circuit",
+ "p3-circuit-prover",
+ "p3-commit 0.9.0-rc.2",
+ "p3-field 0.9.0-rc.2",
+ "p3-keccak 0.9.0-rc.2",
+ "p3-keccak-air",
+ "p3-matrix 0.9.0-rc.2",
+ "p3-merkle-tree 0.9.0-rc.2",
+ "p3-multi-stark 0.9.0-rc.2",
+ "p3-multilinear-util 0.9.0-rc.2",
+ "p3-recursion",
+ "p3-security 0.9.0-rc.2",
+ "p3-sumcheck 0.9.0-rc.2",
+ "p3-symmetric 0.9.0-rc.2",
+ "p3-whir 0.9.0-rc.2",
+ "postcard",
+ "rand",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha3",
+ "tempfile",
+]
+
+[[package]]
+name = "prove-leanvm-zk"
+version = "0.1.0"
+dependencies = [
+ "imt-common",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2074,47 +2015,6 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
-]
-
-[[package]]
-name = "recursive-imt-prover"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "ctrlc",
- "hex",
- "imt-flock-backend",
- "libc",
- "mimalloc",
- "p3-air 0.9.0-rc.2",
- "p3-binary-dft 0.9.0-rc.2",
- "p3-binary-field 0.9.0-rc.2",
- "p3-binary-pcs 0.9.0-rc.2",
- "p3-bus 0.9.0-rc.2",
- "p3-challenger 0.9.0-rc.2",
- "p3-circuit",
- "p3-circuit-prover",
- "p3-commit 0.9.0-rc.2",
- "p3-field 0.9.0-rc.2",
- "p3-keccak 0.9.0-rc.2",
- "p3-keccak-air",
- "p3-matrix 0.9.0-rc.2",
- "p3-merkle-tree 0.9.0-rc.2",
- "p3-multi-stark 0.9.0-rc.2",
- "p3-multilinear-util 0.9.0-rc.2",
- "p3-recursion",
- "p3-security 0.9.0-rc.2",
- "p3-sumcheck 0.9.0-rc.2",
- "p3-symmetric 0.9.0-rc.2",
- "p3-whir 0.9.0-rc.2",
- "postcard",
- "rand",
- "rayon",
- "serde",
- "serde_json",
- "sha3",
- "tempfile",
 ]
 
 [[package]]
@@ -2405,11 +2305,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 
 [[package]]
-name = "verifier"
-version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM?rev=73c2cc094c0be4a1c5af6ec613e8021c9e16da87#73c2cc094c0be4a1c5af6ec613e8021c9e16da87"
-
-[[package]]
 name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2428,16 +2323,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link",
-]
-
-[[package]]
-name = "zkdsl_compiler"
-version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM?rev=73c2cc094c0be4a1c5af6ec613e8021c9e16da87#73c2cc094c0be4a1c5af6ec613e8021c9e16da87"
-dependencies = [
- "isa",
- "keccak256",
- "verifier",
 ]
 
 [[package]]

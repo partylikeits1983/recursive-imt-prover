@@ -1,10 +1,10 @@
 # Statistical privacy of the salted leanVM client
 
-The root command `cargo prove-zk -n 16 -j 4` uses the v3 hiding leaf. The client proves the 35-hash IMT record relation. Each first parent authenticates and verifies both serialized leaves. The native root verifier uses the ordered records and pinned program. This page gives a working simulation argument for the **client proof received by the aggregator**, in a classical programmable random-compression model. A quantitative theorem for the entire construction and an independent cryptographic review remain open.
+The root command `cargo prove-leanvm-zk -n 16 -j 4` uses the v3 hiding leaf. The client proves the 35-hash IMT record relation. Each first parent authenticates and verifies both serialized leaves. The native root verifier uses the ordered records and pinned program. This page gives a working simulation argument for the **client proof received by the aggregator**, in a classical programmable random-compression model. A quantitative theorem for the entire construction and an independent cryptographic review remain open.
 
 ## Design and implementation
 
-1. Checkpoint the full worktree, including the earlier eight-lane implementation. The CLI selects it with `--profile hiding-v2`. Use the same profile to verify saved aggregates.
+1. Checkpoint the full worktree, including the earlier eight-lane implementation. The earlier unsalted verifier is preserved in the pre-cleanup history at `58134dc`.
 2. Keep the eight random lanes, shifted polynomial padding, one-time pads and outer Spartan checks. Append eight independently sampled 64-bit words to each level-zero Merkle leaf image, for **both** the trace and key commitments. Only the queried rows disclose their salts. Native and recursive verification hash the whole image before discarding the salt for the field arithmetic. The aligned final 64-byte compression block keeps the existing recursive BLAKE2s gadget. The leaf and tree envelope versions are 3 and 21. Both session identifiers changed.
 3. Implement a public-input simulator in a separate experimental build. Exercise the ordinary wire decoder, Fiat–Shamir transcript, row authentication, outer proof and deferred program checks. Measure honest proofs with the standard binaries. The demo build applies only the eight-lane and salted-row patches.
 
@@ -61,7 +61,7 @@ The 16-client median ratio is 1.04× and the client ratio is 1.06×. Each first 
 
 ## Reproduce the simulation
 
-In a disposable checkout of upstream leanVM at the revision in `adapters/leanvm/native-zk/upstream-revision`, run the commands below. Set `adapter` to the absolute path of this repository's `adapters/leanvm/native-zk` and `records` to a saved public `records.bin` file. Use a new output path for `views`. The production build and its proof tree can be exercised from this repository with `cargo prove-zk -n 16 -j 4`.
+In a disposable checkout of upstream leanVM at the revision in `crates/prove-leanvm-zk/upstream-revision`, run the commands below. Set `adapter` to the absolute path of this repository's `crates/prove-leanvm-zk` and `records` to a saved public `records.bin` file. Use a new output path for `views`. The ordinary demo build and its proof tree can be exercised from this repository with `cargo prove-leanvm-zk -n 16 -j 4`.
 
 ```sh
 "$adapter/prepare.sh" "$PWD" --salted-rows

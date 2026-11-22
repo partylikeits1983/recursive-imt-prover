@@ -305,7 +305,7 @@ helps aggregation if the resulting proof is cheaper to verify in a circuit.
    evaluation and the additive transform. Trace which remaining call sites can
    use that batched kernel. Compare byte-identical outputs when reusing a framing buffer or
    batching equal-length hashes. Keep an optimization only if the full node
-   time improves reproducibly. [Domain-prefixed hash adapter](../src/binary/veil/hash.rs)
+   time improves reproducibly. [Domain-prefixed hash adapter](../crates/prove-circuit/src/binary/veil/hash.rs)
 2. **Reduce the work proved for each WHIR opening.** Count distinct parent
    hashes across paths to each individual commitment and round. The importer
    can expand pruned paths. Measure the remaining duplication after existing
@@ -321,7 +321,7 @@ helps aggregation if the resulting proof is cheaper to verify in a circuit.
    Profile the 134,217,728-cell main commitment alongside this change. Even
    halving the 16,777,216-cell hash commitment alone saves only 4.5% of initial
    cells. [Fixed recursive layout](../crates/flock-backend/src/recursive_layout.rs) ·
-   [Recursive WHIR importer](../src/binary/veil/whir/recursive.rs) · [Merkle layout measurements](../benchmarks/binary/tree-merge/merkle-commitments-eight.json)
+   [Recursive WHIR importer](../crates/prove-circuit/src/binary/veil/whir/recursive.rs) · [Merkle layout measurements](../benchmarks/binary/tree-merge/merkle-commitments-eight.json)
 3. **Prototype four-input proof aggregation.** Start with four child verifiers
    in one base proof, then benchmark a four-input merge over actual base proofs.
    Bind every input in order, count and authority. Preserve the canonical binary
@@ -399,8 +399,8 @@ recursive proofs could provide.
 ## Replay precomputed children
 
 ```sh
-cargo prove --threads 12 -j 2 --prepare-children run/children64
-cargo prove --threads 12 -j 2 --parallel-nodes 2 --from-children run/children64 --keep --out run/replay64
+cargo prove-circuit --threads 12 -j 2 --prepare-children run/children64
+cargo prove-circuit --threads 12 -j 2 --parallel-nodes 2 --from-children run/children64 --keep --out run/replay64
 ```
 
 The preparation command saves 64 verified child proofs and their ordered public
@@ -481,7 +481,7 @@ fell from 10.94 s to 10.19 s. The candidate was slower in one input order and
 faster in the other. The available measurements do not establish a whole-tree
 speedup. [Full tree and fixed-input results](../benchmarks/binary/tree-merge/keccak-running-sum.json)
 
-To replay a merge, save two trees with `cargo prove --keep --out <directory>`.
+To replay a merge, save two trees with `cargo prove-circuit --keep --out <directory>`.
 Supply their output directories with equal
 subtree sizes of 4, 8, 16 or 32. The benchmark uses the locally constructed
 authority and includes import, witness generation, proving and the prover's
@@ -578,10 +578,8 @@ all recursive levels.
 | First aggregation of two saved children | Break out import, witness, product bus, AIR sumcheck, commitments, the first WHIR fold, remaining WHIR rounds, and linked Keccak. | Sweep valid Johnson rate and fold schedules and record committed cells and recursive hash work. Compile four masked child verifiers and compare the entire tree cost with the pair path. |
 | Reusable merge | Measure the first-authority and self-authority branches and key setup. Inspect live versus padded cells for both recursive templates. | Test arity four with a reusable four-input merge key and an ordered four-child base. Compare a dedicated base layout if selector and common-layout padding dominate. |
 
-Use `bench` for the native non-ZK circuit as a diagnostic control, `masked-demo`
-for the ordered aggregate and alternate Flock backend, and `checkpoint-keccak`
-to isolate the linked prover's underlying hash reduction. Run the active tree
-on every accepted system change.
+Use `cargo prove-circuit` to measure the full ordered tree. The `checkpoint-keccak`
+benchmark isolates the linked prover's underlying hash reduction.
 
 A four-child base with binary merges needs 31 proving nodes and costs
 `16 × F4 + 15 × M2` serially. A four-child base and four-input merges need 21
