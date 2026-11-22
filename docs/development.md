@@ -9,7 +9,7 @@
 | [evm-verifier](../crates/evm-verifier/) | Solidity verification, calldata encoding and fixture replay |
 | [benchmarks](../benchmarks/) | Historical circuit measurements |
 
-Run the CLI from the repository root. The README gives the supported commands, accepted batch sizes and verification inputs. [Proving and verification](../README.md)
+Run the CLI from the repository root. The Solidity suites use Foundry 1.5.1 and solc 0.8.28, as pinned in CI and foundry.toml. The README gives the supported commands, accepted batch sizes and verification inputs. [Proving and verification](../README.md)
 
 ```sh
 cargo fmt --all -- --check
