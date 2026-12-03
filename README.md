@@ -51,7 +51,7 @@ The layout, child masking scheme and reusable merge key are documented separatel
 
 ## Run and verify masked leanVM
 
-The first run builds a pinned leanVM checkout under `run/native-zk-toolchain/`. On macOS or Linux install Git, Python 3, ripgrep and the repository's Rust toolchain with its `rust-src` component.
+The first run builds a pinned checkout of leanVM's `riscv-exploration` branch under `run/native-zk-toolchain/` and applies the IMT masking patches. On macOS or Linux install Git, Python 3, ripgrep and the repository's Rust toolchain with its `rust-src` component. [Pinned revision](crates/prove-leanvm-zk/upstream-revision)
 
 ```sh
 rustup component add rust-src
