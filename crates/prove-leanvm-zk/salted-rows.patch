@@ -1,8 +1,8 @@
 diff --git a/crates/leanvm_core/src/cpu/program.rs b/crates/leanvm_core/src/cpu/program.rs
-index 1dd3636aa..f1212a612 100644
+index ebc908ac5..eaa2c20e3 100644
 --- a/crates/leanvm_core/src/cpu/program.rs
 +++ b/crates/leanvm_core/src/cpu/program.rs
-@@ -57,7 +57,7 @@ impl Program {
+@@ -56,7 +56,7 @@ impl Program {
      const SESSION_TAG: &'static [u8] = b"leanvm/rv64im-proof/blake2s-duplex/gf2-192/v2";
  
      /// The session tag of a zero-knowledge proof: another protocol, so no challenge of one kind is one of the other.
@@ -12,7 +12,7 @@ index 1dd3636aa..f1212a612 100644
      /// The cycles between two checks of a running trace against one commitment.
      const SIZE_CHECK_PERIOD: u64 = 1 << 16;
 diff --git a/crates/leanvm_core/src/cpu/proof.rs b/crates/leanvm_core/src/cpu/proof.rs
-index 96af2b188..60bc5579f 100644
+index a4f731afa..dd76dd153 100644
 --- a/crates/leanvm_core/src/cpu/proof.rs
 +++ b/crates/leanvm_core/src/cpu/proof.rs
 @@ -32,7 +32,7 @@ impl ProofKind {
@@ -25,7 +25,7 @@ index 96af2b188..60bc5579f 100644
      }
  }
 diff --git a/crates/leanvm_core/src/rec/tree/design.rs b/crates/leanvm_core/src/rec/tree/design.rs
-index cc83f33e6..290f4e178 100644
+index fecefbb0c..f94987436 100644
 --- a/crates/leanvm_core/src/rec/tree/design.rs
 +++ b/crates/leanvm_core/src/rec/tree/design.rs
 @@ -39,7 +39,7 @@ use primitives::multilinear::mle_eval_par;
@@ -37,11 +37,11 @@ index cc83f33e6..290f4e178 100644
  
  /// The tier of a tree of one tier, or of a claim-set tree's small tier: the first level's.
  pub(crate) const SMALL: usize = 0;
-diff --git a/crates/leanvm_core/src/rec/tree/mod.rs b/crates/leanvm_core/src/rec/tree/mod.rs
-index bb8781e30..71af5bf4f 100644
---- a/crates/leanvm_core/src/rec/tree/mod.rs
-+++ b/crates/leanvm_core/src/rec/tree/mod.rs
-@@ -461,7 +461,7 @@ impl TreeProof {
+diff --git a/crates/leanvm_core/src/rec/tree/proof.rs b/crates/leanvm_core/src/rec/tree/proof.rs
+index e0afc5495..16d1863cb 100644
+--- a/crates/leanvm_core/src/rec/tree/proof.rs
++++ b/crates/leanvm_core/src/rec/tree/proof.rs
+@@ -30,7 +30,7 @@ impl TreeProof {
      /// The header of a tree proof's bytes: the magic `LVMT`, then the tree protocol's version.
      ///
      /// The version is bumped by every change to what a tree proof says.
@@ -50,24 +50,24 @@ index bb8781e30..71af5bf4f 100644
  
      /// The kind of node that made the proof.
      #[must_use]
-diff --git a/crates/pcs/src/stack.rs b/crates/pcs/src/stack.rs
-index df2eda42b..6c52125c0 100644
---- a/crates/pcs/src/stack.rs
-+++ b/crates/pcs/src/stack.rs
-@@ -296,7 +296,11 @@ impl CommittedStack {
+diff --git a/crates/pcs/src/stack/mod.rs b/crates/pcs/src/stack/mod.rs
+index e5dd59eb7..5d4120ebb 100644
+--- a/crates/pcs/src/stack/mod.rs
++++ b/crates/pcs/src/stack/mod.rs
+@@ -291,7 +291,11 @@ impl CommittedStack {
          let group = &mut stack[(lanes - RANDOM_LANES) * lane..];
          group.iter_mut().for_each(|w| *w = F64(rng.next_u64()));
          let pads: Vec<F64> = (0..lanes * k).map(|_| F64(rng.next_u64())).collect();
--        let data = super::whir::commit(stack, log_n, config.initial_k(), config.log_inv_rates()[0], &pads);
+-        let data = BaseCommitment::new(stack, log_n, config.initial_k(), config.log_inv_rates()[0], &pads);
 +        let log_rate = config.log_inv_rates()[0];
-+        let salts = (0..lane << log_rate)
++        let salts = (0..(lane << log_rate))
 +            .map(|_| std::array::from_fn(|_| F64(rng.next_u64())))
 +            .collect();
-+        let data = super::whir::commit_rows(stack, log_n, config.initial_k(), log_rate, &pads, salts);
++        let data = BaseCommitment::with_salts(stack, log_n, config.initial_k(), log_rate, &pads, salts);
          Self { log_n, config, data }
      }
  
-@@ -1546,13 +1550,26 @@ mod tests {
+@@ -963,13 +967,26 @@ mod tests {
  
      #[test]
      fn a_hiding_opening_verifies_and_binds_what_it_reveals() {
@@ -89,7 +89,7 @@ index df2eda42b..6c52125c0 100644
  
 +            // The first hint opens L0. Its first row is the lane values, then the salt.
 +            let mut altered = fs.clone();
-+            let salt_offset = 4 + 8 * hiding_lanes(data_lanes);
++            let salt_offset = 4 + 8 * Config::hiding_lanes(data_lanes);
 +            altered.hints[salt_offset] ^= 1;
 +            assert!(st.verify(root, &altered).is_err(), "changed L0 salt, {what}");
 +
@@ -97,129 +97,117 @@ index df2eda42b..6c52125c0 100644
              let claim = HidingStatement::scalar(st.revealed_at());
              assert_eq!(
 diff --git a/crates/pcs/src/whir/commit.rs b/crates/pcs/src/whir/commit.rs
-index 0bedcfbbb..1379586bb 100644
+index a2227d2bd..dc0f9b75a 100644
 --- a/crates/pcs/src/whir/commit.rs
 +++ b/crates/pcs/src/whir/commit.rs
-@@ -14,12 +14,17 @@ use crate::whir::query::padding_shift;
+@@ -13,7 +13,9 @@ use crate::ntt::{AdditiveNtt, Pad, transpose_lane_major};
+ use crate::whir::query::Padding;
+ use fiat_shamir::ProverState;
  use primitives::field::{F64, F192};
- use std::sync::Arc;
- 
-+/// A hiding L0 row ends in a fresh BLAKE2s block, independent of the RS masks.
-+pub(crate) const SALT_WORDS: usize = 8;
+-use std::sync::Arc;
++use std::{borrow::Cow, sync::Arc};
 +
++pub(crate) const SALT_WORDS: usize = 8;
+ 
  /// The L0 commitment as its prover keeps it: the codeword and its Merkle tree.
  ///
- /// The message itself is not kept: the caller holds it for opening.
- pub(crate) struct ProverData {
+@@ -21,6 +23,8 @@ use std::sync::Arc;
+ pub(crate) struct BaseCommitment {
      /// The committed lanes' codeword, row-major: position `q` holds `n_lanes` words, lane-descending.
-     pub(crate) codeword: Vec<F64>,
-+    /// An independent salt for each hiding row, indexed by codeword position.
-+    pub(crate) salts: Vec<[F64; SALT_WORDS]>,
-     /// Every node of the Merkle tree, the root last.
-     pub(crate) merkle_tree: Vec<Hash>,
-     /// The padding of a hiding commitment, lane block `u`'s `k` coefficients at `[u k, (u + 1) k)`; empty otherwise.
-@@ -86,6 +91,17 @@ pub(crate) fn commit(
-     log_batch_size: usize,
-     log_inv_rate: usize,
-     pads: &[F64],
-+) -> ProverData {
-+    commit_rows(message, log_n, log_batch_size, log_inv_rate, pads, Vec::new())
-+}
-+
-+pub(crate) fn commit_rows(
-+    message: &[F64],
-+    log_n: usize,
-+    log_batch_size: usize,
-+    log_inv_rate: usize,
-+    pads: &[F64],
+     codeword: Vec<F64>,
++    /// One independent salt per hiding row.
 +    salts: Vec<[F64; SALT_WORDS]>,
- ) -> ProverData {
-     assert!(log_inv_rate >= 1, "log_inv_rate must be >= 1 for a non-trivial RS code");
-     assert!(log_n > log_batch_size, "witness must be wider than the interleaving");
-@@ -113,7 +129,13 @@ pub(crate) fn commit(
-     let mut codeword = Box::new_uninit_slice(codeword_len);
+     /// The Merkle tree, one leaf per codeword position.
+     tree: MerkleTree,
+     /// The padding of a hiding commitment, lane block `u`'s `k` coefficients at `[u k, (u + 1) k)`; empty otherwise.
+@@ -75,6 +79,18 @@ impl BaseCommitment {
+     /// - If the message is not between one and `2^log_batch_size` whole lane blocks.
+     /// - Unless every lane has the same `k <= 2^m` padding coefficients.
+     pub(crate) fn new(message: &[F64], log_n: usize, log_batch_size: usize, log_inv_rate: usize, pads: &[F64]) -> Self {
++        Self::with_salts(message, log_n, log_batch_size, log_inv_rate, pads, Vec::new())
++    }
++
++    /// Commit with an independent salt appended to each leaf image.
++    pub(crate) fn with_salts(
++        message: &[F64],
++        log_n: usize,
++        log_batch_size: usize,
++        log_inv_rate: usize,
++        pads: &[F64],
++        salts: Vec<[F64; SALT_WORDS]>,
++    ) -> Self {
+         assert!(log_inv_rate >= 1, "log_inv_rate must be >= 1 for a non-trivial RS code");
+         assert!(log_n > log_batch_size, "witness must be wider than the interleaving");
+         let log_rows = log_n - log_batch_size;
+@@ -101,7 +117,9 @@ impl BaseCommitment {
+         let mut codeword = Box::new_uninit_slice(codeword_len);
  
-     // Leaves are hashed as the encode finishes each block of rows.
--    let tree = MerkleBuilder::new(n_positions, n_lanes, 1usize << log_batch_size);
-+    let salt_words = if salts.is_empty() { 0 } else { SALT_WORDS };
-+    assert!(salts.is_empty() || salts.len() == n_positions);
-+    let tree = MerkleBuilder::new(
-+        n_positions,
-+        n_lanes + salt_words,
-+        (1usize << log_batch_size) + salt_words,
-+    );
-     tracing::info_span!("NTT", kind = "base encode", log_domain = k_code, lanes = n_lanes).in_scope(|| {
-         // SAFETY: every codeword word is written before it is read.
-         // - The transpose writes every word of the message region, the first `message.len()` words.
-@@ -123,7 +145,16 @@ pub(crate) fn commit(
-         crate::ntt::transpose_lane_major(&mut codeword[..message.len()], message, n_lanes, log_rows);
-         let ntt = AdditiveNttF64::standard(k_code);
-         ntt.encode_interleaved_in_place_with(codeword, n_lanes, log_inv_rate, pad, &|row, rows| {
--            tree.absorb(row, rows);
-+            if salts.is_empty() {
-+                tree.absorb(row, rows);
-+            } else {
-+                let mut images = Vec::with_capacity(rows.len() + rows.len() / n_lanes * SALT_WORDS);
-+                for (values, salt) in rows.chunks_exact(n_lanes).zip(&salts[row..]) {
-+                    images.extend_from_slice(values);
-+                    images.extend_from_slice(salt);
+         // Leaves are hashed as the encode finishes each block of rows.
+-        let builder = MerkleBuilder::new(n_positions, n_lanes, 1usize << log_batch_size);
++        assert!(salts.is_empty() || salts.len() == n_positions);
++        let salt_words = if salts.is_empty() { 0 } else { SALT_WORDS };
++        let builder = MerkleBuilder::new(n_positions, n_lanes + salt_words, (1usize << log_batch_size) + salt_words);
+         tracing::info_span!("NTT", kind = "base encode", log_domain = k_code, lanes = n_lanes).in_scope(|| {
+             // SAFETY: every codeword word is written before it is read.
+             // - The transpose writes every word of the message region, the first `message.len()` words.
+@@ -111,7 +129,16 @@ impl BaseCommitment {
+             transpose_lane_major(&mut codeword[..message.len()], message, n_lanes, log_rows);
+             let ntt = AdditiveNtt::standard(k_code);
+             ntt.encode_interleaved_in_place_with(codeword, n_lanes, log_inv_rate, pad, &|row, rows| {
+-                builder.absorb(row, rows);
++                if salts.is_empty() {
++                    builder.absorb(row, rows);
++                } else {
++                    let mut images = Vec::with_capacity(rows.len() + rows.len() / n_lanes * SALT_WORDS);
++                    for (values, salt) in rows.chunks_exact(n_lanes).zip(&salts[row..]) {
++                        images.extend_from_slice(values);
++                        images.extend_from_slice(salt);
++                    }
++                    builder.absorb(row, &images);
 +                }
-+                tree.absorb(row, &images);
-+            }
+             });
          });
-     });
-     // SAFETY: the transpose and the encode above wrote every word of the codeword.
-@@ -132,6 +163,7 @@ pub(crate) fn commit(
-     ProverData {
-         codeword,
-         merkle_tree,
-+        salts,
-         pads: pads.to_vec(),
-     }
- }
-diff --git a/crates/pcs/src/whir/mod.rs b/crates/pcs/src/whir/mod.rs
-index 5289df682..e02861635 100644
---- a/crates/pcs/src/whir/mod.rs
-+++ b/crates/pcs/src/whir/mod.rs
-@@ -40,7 +40,7 @@ pub use config::{
-     config_for_rate_hiding, hiding_lanes,
- };
+         // SAFETY: the transpose and the encode above wrote every word of the codeword.
+@@ -119,6 +146,7 @@ impl BaseCommitment {
+         let tree = tracing::info_span!("Merkle").in_scope(|| builder.finish());
+         Self {
+             codeword,
++            salts,
+             tree,
+             pads: pads.to_vec(),
+         }
+@@ -147,9 +175,16 @@ impl BaseCommitment {
  
--pub(crate) use commit::{ProverData, commit};
-+pub(crate) use commit::{ProverData, SALT_WORDS, commit, commit_rows};
- pub(crate) use prove::prove;
- pub(crate) use sumcheck::{DenseWeight, INITIAL_BASIS_CHUNK, InitialWeight};
- pub use verify::WhirError;
-diff --git a/crates/pcs/src/whir/prove.rs b/crates/pcs/src/whir/prove.rs
-index 0c4ef5335..37585c5ad 100644
---- a/crates/pcs/src/whir/prove.rs
-+++ b/crates/pcs/src/whir/prove.rs
-@@ -202,7 +202,11 @@ pub(crate) fn prove(
-     // A stored row is the committed lanes alone: the leaf image's tail, its leading zeros the absent lanes.
-     ps.prover_hint(
-         &PrunedMerklePaths::prune(l0_tree, block_len_0, &queries_0, |q| {
--            &l0_codeword[q * n_lanes..(q + 1) * n_lanes]
-+            let mut row = std::borrow::Cow::Borrowed(&l0_codeword[q * n_lanes..(q + 1) * n_lanes]);
-+            if let Some(salt) = l0.salts.get(q) {
+     /// Open the rows at `queries`: one hint with each distinct row once, and their paths.
+     ///
+-    /// A stored row is the committed lanes alone: the leaf image's tail, its leading zeros the absent lanes.
++    /// An opened row includes its salt when the commitment hides its contents.
+     pub(crate) fn open(&self, ps: &mut ProverState, queries: &[usize]) {
+-        ps.prover_hint(&self.tree.prune(queries, |q| self.row(q)).to_hint());
++        let paths = self.tree.prune(queries, |q| {
++            let mut row = Cow::Borrowed(self.row(q));
++            if let Some(salt) = self.salts.get(q) {
 +                row.to_mut().extend_from_slice(salt);
 +            }
 +            row
-         })
-         .to_hint(),
-     );
++        });
++        ps.prover_hint(&paths.to_hint());
+     }
+ }
+ 
 diff --git a/crates/pcs/src/whir/verify.rs b/crates/pcs/src/whir/verify.rs
-index cea7097c0..5c5fed9e5 100644
+index 3e2785b3a..cb7b3dae6 100644
 --- a/crates/pcs/src/whir/verify.rs
 +++ b/crates/pcs/src/whir/verify.rs
-@@ -356,8 +356,10 @@ impl<'c, V: OpeningVerifier> WhirReplay<'c, V> {
-         // The proof stores the committed lanes, the image's tail, lane-descending.
-         // Reversed, block `b` sits at index `b`.
-         w.query(v, phase, oods, n_current, |v, queries, weights| {
--            let mut rows = v.open_rows(&root, phase.depth, queries, n_lanes, max)?;
-+            let salt_words = if padding.is_some() { super::SALT_WORDS } else { 0 };
-+            let mut rows = v.open_rows(&root, phase.depth, queries, n_lanes + salt_words, max + salt_words)?;
-             for row in &mut rows {
-+                row.truncate(n_lanes);
-                 row.reverse();
-             }
-             Ok(BaseRows(rows).enforced_sum(v, &lane_fold, weights, queries, padding.as_ref()))
+@@ -296,8 +296,10 @@ pub(crate) fn verify<V: OpeningVerifier>(
+     // The proof stores the committed lanes, the image's tail, lane-descending.
+     // Reversed, block `b` sits at index `b`.
+     w.query(v, phase, oods, n_current, |v, queries, weights| {
+-        let mut rows = v.open_rows(&root, phase.depth, queries, n_lanes, max)?;
++        let salt_words = if padding.is_some() { super::commit::SALT_WORDS } else { 0 };
++        let mut rows = v.open_rows(&root, phase.depth, queries, n_lanes + salt_words, max + salt_words)?;
+         for row in &mut rows {
++            row.truncate(n_lanes);
+             row.reverse();
+         }
+         Ok(BaseRows(rows).enforced_sum(v, &lane_fold, weights, queries, padding.as_ref()))
