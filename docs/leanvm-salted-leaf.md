@@ -61,6 +61,21 @@ The 16-client median ratio is 1.04× and the client ratio is 1.06×. Each first 
 
 The split-crate CLI was also checked with two fresh 16-client batches on the shared M2 Pro. With the Rust test suite running concurrently, it verified in 30.417 s and crossed the 20 s threshold during the first upper merge level. Repeating the same `cargo prove-leanvm-zk -n 16 -j 4` profile after the Rust tests finished took 18.812 s. The three upper levels took 5.878, 4.269 and 5.359 s on the first run and 4.290, 2.213 and 2.057 s on the repeat. The latter root was 298,855 bytes and its native check took 59 ms. These are individual receipt-to-verification runs on different machine loads.
 
+### Apple M4 Pro at the current pin
+
+These runs used the current pin, four M4 Pro threads and `-j 4`, on AC power with the CPU at least 92% idle before each run. Each run used fresh client records and masks, and the clock is the same as above.
+
+| Measurement | Apple M4 Pro, current pin |
+| --- | ---: |
+| Pair receipt to verified parent | 0.392 s median, 0.391–0.398 s |
+| 16 clients, receipt to verified root | 6.247 s median, 6.231–6.264 s |
+| Median of the three per-run median client proving times at 16 clients | 0.898 s |
+| Serialized client bytes at 16 clients | 550,494–554,110 |
+| Final proof bytes at 16 clients | 298,183–299,015 |
+| Independent native root check at 16 clients | 4 ms |
+| Reusable circuit setup per process | 0.101–0.105 s |
+| Highest observed parent prover RSS at 16 clients | 6.45 GiB |
+
 ## Reproduce the simulation
 
 In a disposable checkout of upstream leanVM at the revision in `crates/prove-leanvm-zk/upstream-revision`, run the commands below. Set `adapter` to the absolute path of this repository's `crates/prove-leanvm-zk` and `records` to a saved public `records.bin` file. Use a new output path for `views`. The ordinary demo build and its proof tree can be exercised from this repository with `cargo prove-leanvm-zk -n 16 -j 4`.

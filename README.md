@@ -20,16 +20,16 @@ Each default client proves knowledge of an input record opening and its private 
 
 ## Measured performance
 
-On a shared Apple M2 Pro with four prover threads and `-j 4`, **16 fresh masked leanVM proofs aggregated and verified in 18.812 s**. The same command took **30.417 s** while the Rust test suite was running. The clock starts when all serialized client proofs are available and stops when a separate native process verifies the saved root. It includes proof decoding, every parent and merge, and writing the root to disk. Client proving and reusable setup are timed separately.
+On an Apple M4 Pro with four prover threads and `-j 4`, on AC power with an otherwise idle CPU, **16 fresh masked leanVM proofs aggregated and verified in a median of 6.247 s** over three runs. The clock starts when all serialized client proofs are available and stops when a separate native process verifies the saved root. It includes proof decoding, every parent and merge, and writing the root to disk. Client proving and reusable setup are timed separately.
 
-| Masked leanVM batch | Earlier median of three runs (range) | Latest individual runs |
-| --- | --- | --- |
-| 2 clients → 1 verified parent | 0.821 s (0.814–0.850 s) | 1.827 s, 1.004 s |
-| 16 clients → 1 verified root | 15.888 s (15.366–15.909 s) | 30.417 s, 18.812 s |
+| Masked leanVM batch | Median of three runs (range) |
+| --- | --- |
+| 2 clients → 1 verified parent | 0.392 s (0.391–0.398 s) |
+| 16 clients → 1 verified root | 6.247 s (6.231–6.264 s) |
 
-The 18.812 s run produced a **298,855-byte** aggregate. Its native verification took **59 ms**, included in the total. Each of the 16 client proofs took 2.005–2.982 s to generate with up to four clients proving concurrently. Reusable setup took 0.224 s in the aggregation process and 0.237 s in the verifier. [Masking profile and stage timings](docs/leanvm-salted-leaf.md#measured-cost)
+The 16-client roots were **298,183–299,015 bytes**, and each native verification took **4 ms**, included in the total. Each of the 16 client proofs took 0.830–1.032 s to generate with up to four clients proving concurrently. Reusable setup took 0.10 s in the aggregation process and in the verifier. Before the current leanVM pin, the same command took a median of 15.888 s on a shared Apple M2 Pro. [Masking profile and stage timings](docs/leanvm-salted-leaf.md#measured-cost)
 
-For the **custom circuit**, a four-client run on the same machine and thread budget took **130.0 s** from completion of the last client proof to independent root verification. Its root was **948,309 bytes**, and native verification took **290 ms**. The custom scheduler can start a parent as soon as both children finish. This measurement therefore has a different batch size and start point from the leanVM timings. The custom CLI writes these measurements to `report.json` when run with `--keep --out`. [Custom tree and scheduling](docs/aggregation-tree.md)
+For the **custom circuit**, a four-client run on that shared Apple M2 Pro with the same thread budget took **130.0 s** from completion of the last client proof to independent root verification. Its root was **948,309 bytes**, and native verification took **290 ms**. The custom scheduler can start a parent as soon as both children finish. This measurement therefore has a different batch size and start point from the leanVM timings. The custom CLI writes these measurements to `report.json` when run with `--keep --out`. [Custom tree and scheduling](docs/aggregation-tree.md)
 
 ## Run and verify the custom circuit
 
