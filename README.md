@@ -27,7 +27,7 @@ On an Apple M4 Pro with four prover threads and `-j 4`, on AC power with an othe
 | 2 clients → 1 verified parent | 0.392 s (0.391–0.398 s) |
 | 16 clients → 1 verified root | 6.247 s (6.231–6.264 s) |
 
-The 16-client roots were **298,183–299,015 bytes**, and each native verification took **4 ms**, included in the total. Each of the 16 client proofs took 0.830–1.032 s to generate with up to four clients proving concurrently. Reusable setup took 0.10 s in the aggregation process and in the verifier. Before the current leanVM pin, the same command took a median of 15.888 s on a shared Apple M2 Pro. [Masking profile and stage timings](docs/leanvm-salted-leaf.md#measured-cost)
+The 16-client roots were **298,183–299,015 bytes**, and each native verification took **4 ms**, included in the total. Each of the 16 client proofs took 0.830–1.032 s to generate with up to four clients proving concurrently. Reusable setup took 0.10 s in the aggregation process and in the verifier. [Masking profile and stage timings](docs/leanvm-salted-leaf.md#measured-cost)
 
 For the **custom circuit**, a four-client run on that shared Apple M2 Pro with the same thread budget took **130.0 s** from completion of the last client proof to independent root verification. Its root was **948,309 bytes**, and native verification took **290 ms**. The custom scheduler can start a parent as soon as both children finish. This measurement therefore has a different batch size and start point from the leanVM timings. The custom CLI writes these measurements to `report.json` when run with `--keep --out`. [Custom tree and scheduling](docs/aggregation-tree.md)
 
